@@ -597,13 +597,23 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   }`}>
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className={`px-2 py-0.5 text-white rounded text-[10px] font-bold flex items-center gap-1 ${
-                        esUS ? 'bg-teal-700' : 'bg-blue-700'
+                        esUS ? 'bg-teal-700' : sol.tipoCambio === 'PATRULLA' ? 'bg-indigo-700' : 'bg-blue-700'
                       }`}>
                         <Shield className="w-3 h-3" />
-                        {esUS ? 'PERMUTA U.S. (12h/24h)' : sol.tipoCambio === 'IMAGINARIA' ? 'IMAGINARIA U.G. (24h)' : 'GUARDIA U.G. (24h)'}
+                        {esUS
+                          ? 'PERMUTA U.S. (12h/24h)'
+                          : sol.tipoCambio === 'PATRULLA'
+                          ? 'PATRULLA U.G. (0h)'
+                          : sol.tipoCambio === 'IMAGINARIA'
+                          ? 'IMAGINARIA U.G. (24h)'
+                          : 'GUARDIA U.G. (24h)'}
                       </span>
                       <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                        {esUS ? `Turno U.S. del ${sol.fechaServicio}` : `Guardia del ${sol.fechaServicio}`}
+                        {esUS
+                          ? `Turno U.S. del ${sol.fechaServicio}`
+                          : sol.tipoCambio === 'PATRULLA'
+                          ? `Patrulla #${String(sol.patrullaNumero || 0).padStart(3, '0')} del ${sol.fechaServicio}`
+                          : `Guardia del ${sol.fechaServicio}`}
                       </h4>
                       <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-900 dark:bg-amber-900/80 dark:text-amber-200">
                         ★ ACEPTADA POR COMPAÑERO — PENDIENTE AUTORIZACIÓN ADMIN
@@ -626,7 +636,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         {esUS ? sol.solicitanteNombre : formatUsuarioUG(sol.solicitanteNombre, sol.solicitanteEmpleo)}
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                        Servicio a transferir: <strong>{sol.fechaServicio}</strong> ({turnoSolTexto})
+                        {sol.tipoCambio === 'PATRULLA' ? 'Patrulla a ceder:' : 'Servicio a transferir:'}{' '}
+                        <strong>{sol.fechaServicio}</strong> ({turnoSolTexto})
                       </p>
                     </div>
 
@@ -640,7 +651,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         {esUS ? sol.destinatarioNombre : formatUsuarioUG(sol.destinatarioNombre, sol.destinatarioEmpleo)}
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                        {sol.servicioDevolucionFecha ? (
+                        {sol.tipoCambio === 'PATRULLA' ? (
+                          <>Asume la patrulla del <strong>{sol.fechaServicio}</strong> (Cambio individual, 0h)</>
+                        ) : sol.servicioDevolucionFecha ? (
                           <>Ofrece a cambio: <strong>{sol.servicioDevolucionFecha}</strong> ({turnoDevTexto})</>
                         ) : (
                           <>Asume el servicio del <strong>{sol.fechaServicio}</strong> (Sin devolución fijada)</>

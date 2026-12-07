@@ -41,12 +41,12 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
     ownPersonaId: currentPersona.id,
     targetPersonaId: solicitud.solicitantePersonaId,
   });
+  const esPatrulla = solicitud.tipoCambio === 'PATRULLA';
   const [modo, setModo] = useState<'ACEPTAR' | 'CONTRAOFERTA' | 'RECHAZAR'>('ACEPTAR');
   const [fechaDevolucion, setFechaDevolucion] = useState<string>(
     solicitud.servicioDevolucionFecha || ''
   );
-  const [propuestaTexto, setPropuestaTexto] = useState<string>('');
-  const [motivoRechazo, setMotivoRechazo] = useState<string>('');
+  const [motivoRechazo, setMotivoRechazo] = useState<string>('No disponible para esa fecha');
   const [firmaAceptada, setFirmaAceptada] = useState<boolean>(true);
   const [enviando, setEnviando] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -104,8 +104,13 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           setErrorMsg(res.message);
         }
       } else if (modo === 'CONTRAOFERTA') {
-        if (!propuestaTexto.trim() && !fechaDevolucion) {
-          setErrorMsg('Por favor especifica tu contraoferta o la fecha alternativa deseada.');
+        if (esPatrulla) {
+          setErrorMsg('Los cambios de patrulla se tramitan exclusivamente como cambio individual y no admiten contraoferta.');
+          setEnviando(false);
+          return;
+        }
+        if (!fechaDevolucion) {
+          setErrorMsg('Por favor selecciona una fecha del cuadrante para la contraoferta.');
           setEnviando(false);
           return;
         }
@@ -114,7 +119,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
 
         const res = await responderContraofertaCompanero({
           solicitudId: solicitud.id,
-          propuestaContraoferta: propuestaTexto.trim() || `Propuesta de cobertura recíproca para el ${fechaDevolucion}`,
+          propuestaContraoferta: `Propuesta de cobertura recíproca para el ${fechaDevolucion}`,
           servicioDevolucionId: srvDev?.id,
           servicioDevolucionFecha: fechaDevolucion || undefined,
           personaInfo: { id: currentPersona.id, nombre: currentPersona.nombre, empleo: currentPersona.empleo },
@@ -186,16 +191,20 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
               <span className="font-bold text-slate-900">{solicitanteVisible} ({solicitud.solicitanteEmpleo})</span>
             </div>
             <div className="flex items-center justify-between text-slate-700">
-              <span className="font-semibold">Fecha a cubrir:</span>
-              <span className="font-bold text-slate-900">{solicitud.fechaServicio} (09:00 a 09:00)</span>
+              <span className="font-semibold">{esPatrulla ? 'Patrulla a cubrir:' : 'Fecha a cubrir:'}</span>
+              <span className="font-bold text-slate-900">
+                {esPatrulla
+                  ? `Patrulla #${String(solicitud.patrullaNumero || 0).padStart(3, '0')}${solicitud.patrullaHora ? ` (${solicitud.patrullaHora})` : ''} • ${solicitud.fechaServicio} (0h)`
+                  : `${solicitud.fechaServicio} (${solicitud.tipoServicio === 'US' ? '12h / 24h' : '08:00 a 08:00'})`}
+              </span>
             </div>
-            {solicitud.servicioDevolucionFecha && (
+            {!esPatrulla && solicitud.servicioDevolucionFecha && (
               <div className="flex items-center justify-between text-blue-700 font-bold">
                 <span>Devolución propuesta por él:</span>
                 <span>{solicitud.servicioDevolucionFecha}</span>
               </div>
             )}
-            {solicitud.motivo && (
+            {solicitud.motivo && solicitud.motivo.trim() !== '' && (
               <div className="text-[11px] text-slate-600 pt-1 border-t border-slate-200">
                 <strong>Motivo declarado:</strong> {solicitud.motivo}
               </div>
@@ -203,7 +212,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           </div>
 
           {/* Opciones de respuesta */}
-          <div className="grid grid-cols-3 gap-2 pt-1">
+          <div className={`grid ${esPatrulla ? 'grid-cols-2' : 'grid-cols-3'} gap-2 pt-1`}>
             <button
               type="button"
               onClick={() => setModo('ACEPTAR')}
@@ -216,18 +225,20 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
               <CheckCircle2 className="w-4 h-4" />
               Aceptar Directo
             </button>
-            <button
-              type="button"
-              onClick={() => setModo('CONTRAOFERTA')}
-              className={`p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 ${
-                modo === 'CONTRAOFERTA'
-                  ? 'bg-blue-700 text-white border-blue-800 shadow-xs'
-                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              <RotateCcw className="w-4 h-4" />
-              Contraoferta
-            </button>
+            {!esPatrulla && (
+              <button
+                type="button"
+                onClick={() => setModo('CONTRAOFERTA')}
+                className={`p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 ${
+                  modo === 'CONTRAOFERTA'
+                    ? 'bg-blue-700 text-white border-blue-800 shadow-xs'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <RotateCcw className="w-4 h-4" />
+                Contraoferta
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setModo('RECHAZAR')}
@@ -250,7 +261,9 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
                 <span>Declaración de Conformidad y Firma Digital:</span>
               </div>
               <p className="text-[11px] text-emerald-900 leading-tight">
-                Acepto cubrir la guardia del día {solicitud.fechaServicio}. Esta conformidad se remitirá al administrador para su ratificación.
+                {esPatrulla
+                  ? `Acepto realizar la patrulla del día ${solicitud.fechaServicio} (cambio individual, 0 horas computables). Esta conformidad se remitirá al administrador para su ratificación.`
+                  : `Acepto cubrir el servicio del día ${solicitud.fechaServicio}. Esta conformidad se remitirá al administrador para su ratificación.`}
               </p>
               <label className="flex items-center gap-2 cursor-pointer pt-1">
                 <input
@@ -266,7 +279,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
             </div>
           )}
 
-          {modo === 'CONTRAOFERTA' && (
+          {!esPatrulla && modo === 'CONTRAOFERTA' && (
             <div className="p-3.5 bg-blue-50/70 border border-blue-200 rounded-xl space-y-3 text-xs">
               <div className="font-bold text-blue-950 flex items-center gap-1.5">
                 <RotateCcw className="w-4 h-4 text-blue-700" />
@@ -299,34 +312,24 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
                   />
                 )}
               </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Condiciones / Mensaje de la contraoferta:
-                </label>
-                <textarea
-                  rows={2}
-                  value={propuestaTexto}
-                  onChange={(e) => setPropuestaTexto(e.target.value)}
-                  placeholder="Te cubro el día propuesto si tú me cubres en la fecha indicada..."
-                  className="w-full text-xs text-slate-900 bg-white border border-slate-300 rounded-lg p-2"
-                />
-              </div>
             </div>
           )}
 
           {modo === 'RECHAZAR' && (
             <div className="p-3.5 bg-red-50/70 border border-red-200 rounded-xl space-y-2 text-xs">
               <label className="block font-bold text-red-950">
-                Motivo del Rechazo (Opcional):
+                Motivo del Rechazo:
               </label>
-              <textarea
-                rows={2}
+              <select
                 value={motivoRechazo}
                 onChange={(e) => setMotivoRechazo(e.target.value)}
-                placeholder="Indica el motivo si lo deseas (indisponibilidad, compromisos, etc.)"
-                className="w-full text-xs text-slate-900 bg-white border border-slate-300 rounded-lg p-2"
-              />
+                className="w-full text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg p-2"
+              >
+                <option value="No disponible para esa fecha">No disponible para esa fecha</option>
+                <option value="Compromiso personal o familiar">Compromiso personal o familiar</option>
+                <option value="Descanso reglamentario">Descanso reglamentario</option>
+                <option value="Otro motivo operativo">Otro motivo operativo</option>
+              </select>
             </div>
           )}
 

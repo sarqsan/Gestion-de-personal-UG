@@ -25,6 +25,8 @@ import { registrarAuditLog } from './auditService';
 import { crearNotificacion } from './notificacionesService';
 import { getServiciosByCuadranteId, aplicarCambioServiciosAutorizado, getCuadrantes } from './cuadranteService';
 import { getPersonas } from './personasService';
+import { Patrulla } from '../types/patrullaTypes';
+import { getPatrullas, sustituirPatrulla } from './patrullaService';
 
 const SOLICITUDES_COLLECTION = 'solicitudes_cambio';
 const DOCUMENTOS_FIRMA_COLLECTION = 'documentos_cambios_firmados';
@@ -166,6 +168,12 @@ export const getDescripcionTurnoSolicitud = (s: SolicitudCambio, esDevolucion = 
       return 'Turno Nocturno (12h • 19:00 a 07:00)';
     }
     return 'Servicio U.S. (12h)';
+  }
+
+  if (!esDevolucion && s.tipoCambio === 'PATRULLA') {
+    const numTxt = s.patrullaNumero ? ` #${String(s.patrullaNumero).padStart(3, '0')}` : '';
+    const extra = [s.patrullaTipoJornada, s.patrullaHora].filter(Boolean).join(' • ');
+    return `Patrulla U.G.${numTxt}${extra ? ` (${extra})` : ''} — 0h`;
   }
 
   // U.G.
@@ -497,6 +505,164 @@ export const evaluarMotivosIncompatibilidadCambioUS = (params: {
         servicioAsignado: estSig.diurno ? 'Turno Diurno' : 'Imaginaria',
         servicioPretendido: nombreTurnoPretendido,
         codigoRegla: 'US-08',
+      });
+    }
+  }
+
+  return motivos;
+};
+
+/**
+ * Evalúa de forma exhaustiva TODOS los motivos de incompatibilidad de un candidato
+ * para un cambio o asunción de servicio/imaginaria en la Unidad de Guardia U.G. (24h).
+ */
+export const evaluarMotivosIncompatibilidadCambioUG = (params: {
+  solicitante: Persona;
+  destinatario: Persona;
+  fechaServicio: string;
+  servicios: (ServicioDia | any)[];
+}): MotivoIncompatibilidad[] => {
+  const { solicitante, destinatario, fechaServicio, servicios } = params;
+  const motivos: MotivoIncompatibilidad[] = [];
+
+  if (!destinatario.activo) {
+    motivos.push({
+      categoria: 'DISPONIBILIDAD',
+      descripcion: `El compañero ${destinatario.nombre} no se encuentra en estado ACTIVO.`,
+      fechaAfectada: fechaServicio,
+      codigoRegla: 'UG-ESTADO-INACTIVO',
+    });
+    return motivos;
+  }
+
+  if (solicitante.id === destinatario.id) {
+    motivos.push({
+      categoria: 'DISPONIBILIDAD',
+      descripcion: 'No puedes solicitar un cambio de servicio o imaginaria a ti mismo.',
+      fechaAfectada: fechaServicio,
+      codigoRegla: 'UG-MISMO-USUARIO',
+    });
+    return motivos;
+  }
+
+  if (solicitante.empleo !== destinatario.empleo) {
+    motivos.push({
+      categoria: 'OTRO',
+      descripcion: `Incompatibilidad de rol operativo: un servicio de ${solicitante.empleo} solo puede ser asumido por otro ${solicitante.empleo}.`,
+      fechaAfectada: fechaServicio,
+      codigoRegla: 'UG-EMPLEO-DISTINTO',
+    });
+  }
+
+  const srvDia = servicios.find((s) => s.fecha === fechaServicio);
+  if (!srvDia) {
+    motivos.push({
+      categoria: 'OTRO',
+      descripcion: `No se encontró el servicio en el cuadrante para la fecha ${fechaServicio}.`,
+      fechaAfectada: fechaServicio,
+      codigoRegla: 'UG-FECHA-INEXISTENTE',
+    });
+    return motivos;
+  }
+
+  const strAnt = getOffsetDate(fechaServicio, -1);
+  const strSig = getOffsetDate(fechaServicio, 1);
+
+  const ausenciasDia = (srvDia.ausencias || []).map((a: any) => a?.personaId);
+  if (ausenciasDia.includes(destinatario.id)) {
+    motivos.push({
+      categoria: 'DISPONIBILIDAD',
+      descripcion: `${destinatario.nombre} tiene vacaciones, permiso o baja registrada el día ${fechaServicio}.`,
+      fechaAfectada: fechaServicio,
+      servicioAsignado: 'Ausencia / Permiso',
+      codigoRegla: 'UG-AUSENCIA',
+    });
+  }
+
+  const todosTitularesDia = [
+    ...(srvDia.titulares?.rol1 || []).map((c: any) => c.personaIdReal),
+    ...(srvDia.titulares?.rol2 || []).map((s: any) => s.personaIdReal),
+  ];
+  if (todosTitularesDia.includes(destinatario.id)) {
+    motivos.push({
+      categoria: 'SOLAPAMIENTO',
+      descripcion: `${destinatario.nombre} ya tiene asignada una guardia titular de 24h el día ${fechaServicio}.`,
+      fechaAfectada: fechaServicio,
+      servicioAsignado: 'Guardia Titular 24h',
+      codigoRegla: 'UG-TITULAR-D',
+    });
+  }
+
+  const imaginariasDia = [
+    srvDia.imaginarias?.rol1?.personaIdReal,
+    srvDia.imaginarias?.rol2?.personaIdReal,
+  ];
+  if (imaginariasDia.includes(destinatario.id)) {
+    motivos.push({
+      categoria: 'SOLAPAMIENTO',
+      descripcion: `${destinatario.nombre} ya está asignado como Imaginaria de 24h el día ${fechaServicio}.`,
+      fechaAfectada: fechaServicio,
+      servicioAsignado: 'Imaginaria 24h',
+      codigoRegla: 'UG-IMAGINARIA-D',
+    });
+  }
+
+  const srvAnt = servicios.find((s) => s.fecha === strAnt);
+  if (srvAnt) {
+    const titularesAnt = [
+      ...(srvAnt.titulares?.rol1 || []).map((c: any) => c.personaIdReal),
+      ...(srvAnt.titulares?.rol2 || []).map((s: any) => s.personaIdReal),
+    ];
+    const imagAnt = [
+      srvAnt.imaginarias?.rol1?.personaIdReal,
+      srvAnt.imaginarias?.rol2?.personaIdReal,
+    ];
+    if (titularesAnt.includes(destinatario.id)) {
+      motivos.push({
+        categoria: 'DESCANSO',
+        descripcion: `${destinatario.nombre} tiene guardia de 24h el día anterior (${strAnt}). Debe existir un día libre antes y después de cada servicio.`,
+        fechaAfectada: strAnt,
+        servicioAsignado: 'Guardia Titular 24h (D-1)',
+        codigoRegla: 'UG-DESCANSO-D1-TIT',
+      });
+    }
+    if (imagAnt.includes(destinatario.id)) {
+      motivos.push({
+        categoria: 'DESCANSO',
+        descripcion: `${destinatario.nombre} tiene imaginaria de 24h el día anterior (${strAnt}), por lo que no puede entrar de servicio el ${fechaServicio} (riesgo de 48h continuas).`,
+        fechaAfectada: strAnt,
+        servicioAsignado: 'Imaginaria 24h (D-1)',
+        codigoRegla: 'UG-DESCANSO-D1-IMAG',
+      });
+    }
+  }
+
+  const srvSig = servicios.find((s) => s.fecha === strSig);
+  if (srvSig) {
+    const titularesSig = [
+      ...(srvSig.titulares?.rol1 || []).map((c: any) => c.personaIdReal),
+      ...(srvSig.titulares?.rol2 || []).map((s: any) => s.personaIdReal),
+    ];
+    const imagSig = [
+      srvSig.imaginarias?.rol1?.personaIdReal,
+      srvSig.imaginarias?.rol2?.personaIdReal,
+    ];
+    if (titularesSig.includes(destinatario.id)) {
+      motivos.push({
+        categoria: 'DESCANSO',
+        descripcion: `${destinatario.nombre} tiene guardia de 24h el día posterior (${strSig}). Debe existir un día libre antes y después de cada servicio.`,
+        fechaAfectada: strSig,
+        servicioAsignado: 'Guardia Titular 24h (D+1)',
+        codigoRegla: 'UG-DESCANSO-DP1-TIT',
+      });
+    }
+    if (imagSig.includes(destinatario.id)) {
+      motivos.push({
+        categoria: 'DESCANSO',
+        descripcion: `${destinatario.nombre} tiene imaginaria de 24h el día posterior (${strSig}), incompatible por riesgo de solapamiento de 48h continuas.`,
+        fechaAfectada: strSig,
+        servicioAsignado: 'Imaginaria 24h (D+1)',
+        codigoRegla: 'UG-DESCANSO-DP1-IMAG',
       });
     }
   }
@@ -1714,7 +1880,444 @@ export const evaluarCandidatosPermutaUS = (params: {
 };
 
 /**
- * Crea una nueva solicitud de cambio entre compañeros (servicio titular o imaginaria)
+ * Evalúa a todos los compañeros de la U.G. (mismo empleo) para un CAMBIO INDIVIDUAL,
+ * clasificándolos en COMPATIBLES e INCOMPATIBLES con explicación detallada de motivos.
+ */
+export const evaluarCandidatosCambioIndividualUG = (params: {
+  solicitante: Persona;
+  fechaServicio: string;
+  servicios: (ServicioDia | any)[];
+  personas: Persona[];
+}): ResultadoTransparenciaCandidatosUS => {
+  const { solicitante, fechaServicio, servicios, personas } = params;
+
+  const companerosUG = personas.filter((p) => {
+    if (!p.activo || p.id === solicitante.id) return false;
+    if (p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD') return false;
+    return p.empleo === solicitante.empleo;
+  });
+
+  const compatibles: EvaluacionCandidatoUS[] = [];
+  const incompatibles: EvaluacionCandidatoUS[] = [];
+  const todos: EvaluacionCandidatoUS[] = [];
+
+  companerosUG.forEach((comp) => {
+    const motivos = evaluarMotivosIncompatibilidadCambioUG({
+      solicitante,
+      destinatario: comp,
+      fechaServicio,
+      servicios,
+    });
+
+    if (motivos.length === 0) {
+      const ev: EvaluacionCandidatoUS = { persona: comp, estado: 'COMPATIBLE', motivos: [] };
+      compatibles.push(ev);
+      todos.push(ev);
+    } else {
+      const ev: EvaluacionCandidatoUS = { persona: comp, estado: 'INCOMPATIBLE', motivos };
+      incompatibles.push(ev);
+      todos.push(ev);
+    }
+  });
+
+  compatibles.sort((a, b) => a.persona.nombre.localeCompare(b.persona.nombre));
+  incompatibles.sort((a, b) => a.persona.nombre.localeCompare(b.persona.nombre));
+  todos.sort((a, b) => a.persona.nombre.localeCompare(b.persona.nombre));
+
+  return {
+    compatibles,
+    sinReciprocidad: [],
+    incompatibles,
+    todos,
+    totalEvaluados: companerosUG.length,
+  };
+};
+
+/**
+ * Evalúa a todos los compañeros de la U.G. (mismo empleo) para una PERMUTA SIMULTÁNEA,
+ * clasificándolos en COMPATIBLES, SIN_RECIPROCIDAD e INCOMPATIBLES con motivos detallados.
+ */
+export const evaluarCandidatosPermutaUG = (params: {
+  solicitante: Persona;
+  fechaServicioA: string;
+  servicios: (ServicioDia | any)[];
+  personas: Persona[];
+  slotTipoA?: SlotServicioTipo;
+  tipoCambioA?: 'SERVICIO' | 'IMAGINARIA';
+  hoyStr?: string;
+}): ResultadoTransparenciaCandidatosUS => {
+  const {
+    solicitante,
+    fechaServicioA,
+    servicios,
+    personas,
+    slotTipoA,
+    tipoCambioA = 'SERVICIO',
+    hoyStr = new Date().toISOString().split('T')[0],
+  } = params;
+
+  const companerosUG = personas.filter((p) => {
+    if (!p.activo || p.id === solicitante.id) return false;
+    if (p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD') return false;
+    return p.empleo === solicitante.empleo;
+  });
+
+  const compatibles: EvaluacionCandidatoUS[] = [];
+  const sinReciprocidad: EvaluacionCandidatoUS[] = [];
+  const incompatibles: EvaluacionCandidatoUS[] = [];
+  const todos: EvaluacionCandidatoUS[] = [];
+
+  companerosUG.forEach((comp) => {
+    const serviciosViables: CandidatoPermutaInfo['serviciosViables'] = [];
+    const intentosIncompatibles: Array<{
+      fechaB: string;
+      labelB: string;
+      motivo: string;
+    }> = [];
+    let tieneServiciosFuturos = false;
+
+    (servicios || []).forEach((sRaw) => {
+      const s = sRaw as any;
+      if (!s || !s.fecha || s.fecha < hoyStr) return;
+      const esMismoDia = s.fecha === fechaServicioA;
+      const tRol1 = s.titulares?.rol1 || [];
+      const tRol2 = s.titulares?.rol2 || [];
+
+      const esTitular =
+        comp.empleo === 'ROL 1'
+          ? tRol1.some((c: any) => c?.personaIdReal === comp.id)
+          : tRol2.some((so: any) => so?.personaIdReal === comp.id);
+      const esImag =
+        comp.empleo === 'ROL 1'
+          ? s.imaginarias?.rol1?.personaIdReal === comp.id
+          : s.imaginarias?.rol2?.personaIdReal === comp.id;
+
+      if (esTitular || esImag) {
+        tieneServiciosFuturos = true;
+      }
+
+      if (esTitular && (!esMismoDia || tipoCambioA === 'IMAGINARIA')) {
+        const slotB: SlotServicioTipo = comp.empleo === 'ROL 1' ? 'rol1_1' : 'rol2_1';
+        const labelB = `${s.fecha} (${s.esFinDeSemana ? 'Fin de Semana' : 'Laborable'}) — ${comp.empleo} (24h${esMismoDia ? ' • Mismo Día' : ''})`;
+        const check = validarViabilidadPermuta({
+          solicitante,
+          destinatario: comp,
+          fechaServicioA,
+          fechaServicioB: s.fecha,
+          servicios,
+          slotTipoA,
+          slotTipoB: slotB,
+          tipoCambioA,
+          tipoCambioB: 'SERVICIO',
+        });
+        if (check.valido) {
+          serviciosViables.push({
+            servicioId: s.id,
+            fecha: s.fecha,
+            slotTipo: slotB,
+            label: labelB,
+            tipoCambio: 'SERVICIO',
+          });
+        } else {
+          intentosIncompatibles.push({
+            fechaB: s.fecha,
+            labelB,
+            motivo: check.motivo || 'Incumple descanso obligatorio de 24h.',
+          });
+        }
+      }
+
+      if (esImag && (!esMismoDia || tipoCambioA === 'SERVICIO')) {
+        const slotB: SlotServicioTipo = comp.empleo === 'ROL 1' ? 'imaginaria_rol1' : 'imaginaria_rol2';
+        const labelB = `${s.fecha} (${s.esFinDeSemana ? 'Fin de Semana' : 'Laborable'}) — IMAGINARIA ${comp.empleo} (24h${esMismoDia ? ' • Mismo Día' : ''})`;
+        const check = validarViabilidadPermuta({
+          solicitante,
+          destinatario: comp,
+          fechaServicioA,
+          fechaServicioB: s.fecha,
+          servicios,
+          slotTipoA,
+          slotTipoB: slotB,
+          tipoCambioA,
+          tipoCambioB: 'IMAGINARIA',
+        });
+        if (check.valido) {
+          serviciosViables.push({
+            servicioId: s.id,
+            fecha: s.fecha,
+            slotTipo: slotB,
+            label: labelB,
+            tipoCambio: 'IMAGINARIA',
+          });
+        } else {
+          intentosIncompatibles.push({
+            fechaB: s.fecha,
+            labelB,
+            motivo: check.motivo || 'Incumple descanso obligatorio de 24h.',
+          });
+        }
+      }
+    });
+
+    if (serviciosViables.length > 0) {
+      serviciosViables.sort((a, b) => a.fecha.localeCompare(b.fecha));
+      const ev: EvaluacionCandidatoUS = {
+        persona: comp,
+        estado: 'COMPATIBLE',
+        motivos: [],
+        serviciosViables,
+      };
+      compatibles.push(ev);
+      todos.push(ev);
+    } else {
+      const motivosAsuncionA = evaluarMotivosIncompatibilidadCambioUG({
+        solicitante,
+        destinatario: comp,
+        fechaServicio: fechaServicioA,
+        servicios,
+      });
+
+      if (motivosAsuncionA.length === 0) {
+        const motivosReciprocidad: MotivoIncompatibilidad[] = [
+          {
+            categoria: 'RECIPROCIDAD',
+            descripcion:
+              'Este compañero podría asumir el servicio seleccionado, pero actualmente no dispone de un servicio compatible para completar el intercambio recíproco.',
+            fechaAfectada: fechaServicioA,
+            codigoRegla: 'UG-SIN-RECIPROCIDAD',
+          },
+        ];
+
+        if (intentosIncompatibles.length > 0) {
+          intentosIncompatibles.forEach((att) => {
+            motivosReciprocidad.push({
+              categoria: 'RECIPROCIDAD',
+              descripcion: `Servicio del ${att.labelB}: ${att.motivo}`,
+              fechaAfectada: att.fechaB,
+              servicioAsignado: att.labelB,
+              codigoRegla: 'UG-RECIPROCIDAD-DETALLE',
+            });
+          });
+        } else if (!tieneServiciosFuturos) {
+          motivosReciprocidad.push({
+            categoria: 'RECIPROCIDAD',
+            descripcion: `${comp.nombre} no tiene guardias ni imaginarias futuras asignadas en este ciclo para devolver.`,
+            codigoRegla: 'UG-SIN-TURNOS-FUTUROS',
+          });
+        }
+
+        const ev: EvaluacionCandidatoUS = {
+          persona: comp,
+          estado: 'SIN_RECIPROCIDAD',
+          motivos: motivosReciprocidad,
+          serviciosViables: [],
+        };
+        sinReciprocidad.push(ev);
+        todos.push(ev);
+      } else {
+        const motivosIncomp: MotivoIncompatibilidad[] = [...motivosAsuncionA];
+        intentosIncompatibles.forEach((att) => {
+          motivosIncomp.push({
+            categoria: 'DESCANSO',
+            descripcion: `Intercambio con ${att.labelB}: ${att.motivo}`,
+            fechaAfectada: att.fechaB,
+            servicioAsignado: att.labelB,
+            codigoRegla: 'UG-PERMUTA-INCOMPATIBLE',
+          });
+        });
+
+        const ev: EvaluacionCandidatoUS = {
+          persona: comp,
+          estado: 'INCOMPATIBLE',
+          motivos: motivosIncomp,
+          serviciosViables: [],
+        };
+        incompatibles.push(ev);
+        todos.push(ev);
+      }
+    }
+  });
+
+  compatibles.sort((a, b) => a.persona.nombre.localeCompare(b.persona.nombre));
+  sinReciprocidad.sort((a, b) => a.persona.nombre.localeCompare(b.persona.nombre));
+  incompatibles.sort((a, b) => a.persona.nombre.localeCompare(b.persona.nombre));
+  todos.sort((a, b) => a.persona.nombre.localeCompare(b.persona.nombre));
+
+  return {
+    compatibles,
+    sinReciprocidad,
+    incompatibles,
+    todos,
+    totalEvaluados: companerosUG.length,
+  };
+};
+
+/**
+ * Evalúa a todos los compañeros activos de la U.G. para un CAMBIO INDIVIDUAL DE PATRULLA.
+ * Reglas reglamentarias:
+ * - Exclusivo de ROL 2.
+ * - Sin otra patrulla activa en la misma fecha D.
+ * - Sin ausencia/permiso/baja en D.
+ * - No ser titular de guardia 24h en D.
+ * - No ser saliente de guardia 24h del día anterior D-1 (nota: imaginaria en D-1 SÍ está permitida).
+ * - No tener imaginaria en D ni en D+1.
+ */
+export const evaluarCandidatosCambioPatrulla = (params: {
+  solicitante: Persona;
+  patrulla: Patrulla;
+  servicios: (ServicioDia | any)[];
+  patrullas: Patrulla[];
+  personas: Persona[];
+}): ResultadoTransparenciaCandidatosUS => {
+  const { solicitante, patrulla, servicios, patrullas, personas } = params;
+  const fechaD = patrulla.fecha;
+  const strAnt = getOffsetDate(fechaD, -1);
+  const strSig = getOffsetDate(fechaD, 1);
+
+  const srvD = (servicios || []).find((s) => s.fecha === fechaD);
+  const srvAnt = (servicios || []).find((s) => s.fecha === strAnt);
+  const srvSig = (servicios || []).find((s) => s.fecha === strSig);
+
+  const getTitularesIds = (srv: any): string[] => {
+    if (!srv) return [];
+    const ids: string[] = [];
+    (srv.titulares?.rol1 || []).forEach((t: any) => {
+      const id = t?.personaIdReal || t?.personaIdOriginal || t?.personaId;
+      if (id) ids.push(id);
+    });
+    (srv.titulares?.rol2 || []).forEach((t: any) => {
+      const id = t?.personaIdReal || t?.personaIdOriginal || t?.personaId;
+      if (id) ids.push(id);
+    });
+    return ids;
+  };
+
+  const getImaginariasIds = (srv: any): string[] => {
+    if (!srv) return [];
+    const ids: string[] = [];
+    const r1 = srv.imaginarias?.rol1?.personaIdReal || srv.imaginarias?.rol1?.personaIdOriginal || srv.imaginarias?.rol1?.personaId;
+    const r2 = srv.imaginarias?.rol2?.personaIdReal || srv.imaginarias?.rol2?.personaIdOriginal || srv.imaginarias?.rol2?.personaId;
+    if (r1) ids.push(r1);
+    if (r2) ids.push(r2);
+    return ids;
+  };
+
+  const ausenciasD = new Set<string>((srvD?.ausencias || []).map((a: any) => a?.personaId).filter(Boolean));
+  const titularesD = new Set<string>(getTitularesIds(srvD));
+  const imaginariasD = new Set<string>(getImaginariasIds(srvD));
+  const salientesD1 = new Set<string>(getTitularesIds(srvAnt));
+  const imaginariasDP1 = new Set<string>(getImaginariasIds(srvSig));
+
+  const companerosUG = personas.filter((p) => {
+    if (!p.activo || p.id === solicitante.id) return false;
+    return p.tipoServicio !== 'US' && p.grupo !== 'US_SEGURIDAD';
+  });
+
+  const compatibles: EvaluacionCandidatoUS[] = [];
+  const incompatibles: EvaluacionCandidatoUS[] = [];
+  const todos: EvaluacionCandidatoUS[] = [];
+
+  companerosUG.forEach((comp) => {
+    const motivos: MotivoIncompatibilidad[] = [];
+
+    if (comp.empleo !== 'ROL 2') {
+      motivos.push({
+        categoria: 'OTRO',
+        descripcion: `Las patrullas de la U.G. son exclusivas de personal con rol ROL 2 (${comp.nombre} pertenece a ${comp.empleo}).`,
+        fechaAfectada: fechaD,
+        codigoRegla: 'PAT-ROL',
+      });
+    }
+
+    const otraPatrulla = (patrullas || []).find(
+      (pt) => pt.id !== patrulla.id && pt.fecha === fechaD && pt.personaId === comp.id && pt.estado !== 'CANCELADA'
+    );
+    if (otraPatrulla) {
+      motivos.push({
+        categoria: 'SOLAPAMIENTO',
+        descripcion: `${comp.nombre} ya tiene asignada la Patrulla #${String(otraPatrulla.numeroSecuencial).padStart(3, '0')} el día ${fechaD}.`,
+        fechaAfectada: fechaD,
+        servicioAsignado: `Patrulla #${String(otraPatrulla.numeroSecuencial).padStart(3, '0')}`,
+        codigoRegla: 'PAT-MISMO-DIA',
+      });
+    }
+
+    if (ausenciasD.has(comp.id)) {
+      motivos.push({
+        categoria: 'DISPONIBILIDAD',
+        descripcion: `${comp.nombre} tiene vacaciones, permiso o baja registrada el día ${fechaD}.`,
+        fechaAfectada: fechaD,
+        servicioAsignado: 'Ausencia / Permiso',
+        codigoRegla: 'PAT-AUSENCIA',
+      });
+    }
+
+    if (titularesD.has(comp.id)) {
+      motivos.push({
+        categoria: 'SOLAPAMIENTO',
+        descripcion: `${comp.nombre} tiene asignada una guardia titular de 24h el día ${fechaD}.`,
+        fechaAfectada: fechaD,
+        servicioAsignado: 'Guardia Titular 24h (Día D)',
+        codigoRegla: 'PAT-TITULAR-D',
+      });
+    }
+
+    if (imaginariasD.has(comp.id)) {
+      motivos.push({
+        categoria: 'DISPONIBILIDAD',
+        descripcion: `${comp.nombre} está asignado como Imaginaria de 24h el día ${fechaD}.`,
+        fechaAfectada: fechaD,
+        servicioAsignado: 'Imaginaria 24h (Día D)',
+        codigoRegla: 'PAT-IMAG-D',
+      });
+    }
+
+    if (salientesD1.has(comp.id)) {
+      motivos.push({
+        categoria: 'DESCANSO',
+        descripcion: `${comp.nombre} es saliente de guardia de 24h del día anterior (${strAnt}).`,
+        fechaAfectada: strAnt,
+        servicioAsignado: 'Saliente Guardia 24h (D-1)',
+        codigoRegla: 'PAT-SALIENTE-D1',
+      });
+    }
+
+    if (imaginariasDP1.has(comp.id)) {
+      motivos.push({
+        categoria: 'DISPONIBILIDAD',
+        descripcion: `${comp.nombre} tiene asignada Imaginaria de 24h el día posterior (${strSig}), incompatible con la patrulla del ${fechaD}.`,
+        fechaAfectada: strSig,
+        servicioAsignado: 'Imaginaria 24h (D+1)',
+        codigoRegla: 'PAT-IMAG-DP1',
+      });
+    }
+
+    if (motivos.length === 0) {
+      const ev: EvaluacionCandidatoUS = { persona: comp, estado: 'COMPATIBLE', motivos: [] };
+      compatibles.push(ev);
+      todos.push(ev);
+    } else {
+      const ev: EvaluacionCandidatoUS = { persona: comp, estado: 'INCOMPATIBLE', motivos };
+      incompatibles.push(ev);
+      todos.push(ev);
+    }
+  });
+
+  compatibles.sort((a, b) => a.persona.nombre.localeCompare(b.persona.nombre));
+  incompatibles.sort((a, b) => a.persona.nombre.localeCompare(b.persona.nombre));
+  todos.sort((a, b) => a.persona.nombre.localeCompare(b.persona.nombre));
+
+  return {
+    compatibles,
+    sinReciprocidad: [],
+    incompatibles,
+    todos,
+    totalEvaluados: companerosUG.length,
+  };
+};
+
+/**
+ * Crea una nueva solicitud de cambio entre compañeros (servicio titular, imaginaria o patrulla individual)
  */
 export const crearSolicitudCambio = async (params: {
   cuadranteId: string;
@@ -1722,7 +2325,10 @@ export const crearSolicitudCambio = async (params: {
   fechaServicio: string;
   puesto: Persona['empleo'];
   slotTipo: SlotServicioTipo;
-  tipoCambio?: 'SERVICIO' | 'IMAGINARIA';
+  tipoCambio?: 'SERVICIO' | 'IMAGINARIA' | 'PATRULLA';
+  patrullaId?: string;
+  patrulla?: Patrulla;
+  patrullas?: Patrulla[];
   solicitante: Persona;
   solicitanteUid?: string;
   destinatario: Persona;
@@ -1743,6 +2349,9 @@ export const crearSolicitudCambio = async (params: {
     puesto,
     slotTipo,
     tipoCambio = 'SERVICIO',
+    patrullaId,
+    patrulla,
+    patrullas,
     solicitante,
     solicitanteUid,
     destinatario,
@@ -1765,54 +2374,105 @@ export const crearSolicitudCambio = async (params: {
       message: 'AUTORIZACIÓN DENEGADA: Los usuarios no pueden solicitar cambios ni permutas de servicios de fechas pasadas.',
     };
   }
-  if (servicioDevolucionFecha && servicioDevolucionFecha < hoyStr) {
+  if (tipoCambio !== 'PATRULLA' && servicioDevolucionFecha && servicioDevolucionFecha < hoyStr) {
     return {
       success: false,
       message: 'AUTORIZACIÓN DENEGADA: El servicio de devolución propuesto corresponde a una fecha pasada.',
     };
   }
 
+  let patrullaObj: Patrulla | undefined = patrulla;
+  const esPatrulla = tipoCambio === 'PATRULLA';
+
+  if (esPatrulla) {
+    const targetPatId = patrullaId || servicioId;
+    if (!patrullaObj && patrullas) {
+      patrullaObj = patrullas.find((p) => p.id === targetPatId);
+    }
+    if (!patrullaObj) {
+      const cargadas = await getPatrullas();
+      patrullaObj = cargadas.find((p) => p.id === targetPatId);
+    }
+    if (!patrullaObj) {
+      return { success: false, message: 'No se encontró la patrulla seleccionada.' };
+    }
+    if (patrullaObj.estado === 'CANCELADA' || patrullaObj.estado === 'REALIZADA') {
+      return {
+        success: false,
+        message: `La Patrulla #${String(patrullaObj.numeroSecuencial).padStart(3, '0')} en estado ${patrullaObj.estado} no admite cambios.`,
+      };
+    }
+    if (patrullaObj.personaId !== solicitante.id) {
+      return {
+        success: false,
+        message: 'Solo la persona actualmente asignada a la patrulla puede solicitar su cambio.',
+      };
+    }
+    if (patrullaObj.fecha < hoyStr) {
+      return {
+        success: false,
+        message: 'AUTORIZACIÓN DENEGADA: No se pueden solicitar cambios de patrullas de fechas pasadas.',
+      };
+    }
+
+    const evalPat = evaluarCandidatosCambioPatrulla({
+      solicitante,
+      patrulla: patrullaObj,
+      servicios,
+      patrullas: patrullas && patrullas.length > 0 ? patrullas : [patrullaObj],
+      personas: [solicitante, destinatario],
+    });
+    if (evalPat.compatibles.length === 0) {
+      const primerMotivo = evalPat.incompatibles[0]?.motivos[0]?.descripcion;
+      return {
+        success: false,
+        message: primerMotivo || 'El compañero seleccionado no cumple los requisitos reglamentarios para realizar esta patrulla.',
+      };
+    }
+  }
+
   // 2. Validar viabilidad:
-  // Diferenciamos estrictamente entre PERMUTA SIMULTÁNEA (evalúa el resultado final del intercambio)
-  // y CAMBIO INDIVIDUAL (cesión unilateral de servicio)
-  const esPermuta = Boolean(servicioDevolucionFecha) || modalidad === 'PERMUTA';
+  // Para PATRULLA el trámite es siempre CAMBIO_INDIVIDUAL (sin permuta uno por otro)
+  const esPermuta = !esPatrulla && (Boolean(servicioDevolucionFecha) || modalidad === 'PERMUTA');
   const tipoCambioDev: 'SERVICIO' | 'IMAGINARIA' =
     servicioDevolucionTipo ||
     (servicioDevolucionSlot?.includes('imag') ? 'IMAGINARIA' : 'SERVICIO');
 
-  if (esPermuta && servicioDevolucionFecha) {
-    const checkPermuta = validarViabilidadPermuta({
-      solicitante,
-      destinatario,
-      fechaServicioA: fechaServicio,
-      fechaServicioB: servicioDevolucionFecha,
-      servicios,
-      slotTipoA: slotTipo,
-      slotTipoB: servicioDevolucionSlot,
-      tipoCambioA: tipoCambio,
-      tipoCambioB: tipoCambioDev,
-    });
-    if (!checkPermuta.valido) {
-      return {
-        success: false,
-        message: checkPermuta.motivo || 'PERMUTA NO VÁLIDA: Incumple restricciones de descanso del cuadrante.',
-      };
-    }
-  } else {
-    // Cambio individual unilateral
-    const check = validarViabilidadCambio(
-      solicitante,
-      destinatario,
-      fechaServicio,
-      servicios,
-      tipoCambio,
-      slotTipo
-    );
-    if (!check.valido) {
-      return {
-        success: false,
-        message: check.motivo || 'CAMBIO NO VÁLIDO: Incumple restricciones del motor de guardias.',
-      };
+  if (!esPatrulla) {
+    if (esPermuta && servicioDevolucionFecha) {
+      const checkPermuta = validarViabilidadPermuta({
+        solicitante,
+        destinatario,
+        fechaServicioA: fechaServicio,
+        fechaServicioB: servicioDevolucionFecha,
+        servicios,
+        slotTipoA: slotTipo,
+        slotTipoB: servicioDevolucionSlot,
+        tipoCambioA: tipoCambio as 'SERVICIO' | 'IMAGINARIA',
+        tipoCambioB: tipoCambioDev,
+      });
+      if (!checkPermuta.valido) {
+        return {
+          success: false,
+          message: checkPermuta.motivo || 'PERMUTA NO VÁLIDA: Incumple restricciones de descanso del cuadrante.',
+        };
+      }
+    } else {
+      // Cambio individual unilateral
+      const check = validarViabilidadCambio(
+        solicitante,
+        destinatario,
+        fechaServicio,
+        servicios,
+        tipoCambio as 'SERVICIO' | 'IMAGINARIA',
+        slotTipo
+      );
+      if (!check.valido) {
+        return {
+          success: false,
+          message: check.motivo || 'CAMBIO NO VÁLIDO: Incumple restricciones del motor de guardias.',
+        };
+      }
     }
   }
 
@@ -1821,14 +2481,18 @@ export const crearSolicitudCambio = async (params: {
 
   const nuevaSolicitud: SolicitudCambio = {
     id: solicitudId,
-    cuadranteId,
+    cuadranteId: patrullaObj?.cuadranteId || cuadranteId,
     tipoServicio: solicitante.tipoServicio || 'GUARDIA',
-    servicioId,
-    fechaServicio,
+    servicioId: patrullaObj ? patrullaObj.id : servicioId,
+    fechaServicio: patrullaObj ? patrullaObj.fecha : fechaServicio,
     puesto,
-    slotTipo,
+    slotTipo: esPatrulla ? 'patrulla_ug' : slotTipo,
     tipoCambio,
     modalidad: esPermuta ? 'PERMUTA' : 'CAMBIO_INDIVIDUAL',
+    patrullaId: patrullaObj?.id,
+    patrullaNumero: patrullaObj?.numeroSecuencial,
+    patrullaHora: patrullaObj?.hora,
+    patrullaTipoJornada: patrullaObj?.tipoJornada,
     solicitantePersonaId: solicitante.id,
     solicitanteNombre: solicitante.nombre,
     solicitanteEmpleo: solicitante.empleo,
@@ -1841,10 +2505,10 @@ export const crearSolicitudCambio = async (params: {
     destinatarioEmpleo: destinatario.empleo,
     destinatarioGrupo: destinatario.grupo,
     destinatarioUid,
-    servicioDevolucionId,
-    servicioDevolucionFecha,
-    servicioDevolucionSlot,
-    servicioDevolucionTipo: tipoCambioDev,
+    servicioDevolucionId: esPatrulla ? undefined : servicioDevolucionId,
+    servicioDevolucionFecha: esPatrulla ? undefined : servicioDevolucionFecha,
+    servicioDevolucionSlot: esPatrulla ? undefined : servicioDevolucionSlot,
+    servicioDevolucionTipo: esPatrulla ? undefined : tipoCambioDev,
     motivo: motivo?.trim() || '',
     fechaSolicitud: nowIso,
     estado: 'PENDIENTE_COMPAÑERO',
@@ -1863,29 +2527,39 @@ export const crearSolicitudCambio = async (params: {
     console.warn('Persistencia de solicitud en Firestore diferida:', err.message || err);
   }
 
+  const patLabel = patrullaObj
+    ? `Patrulla #${String(patrullaObj.numeroSecuencial).padStart(3, '0')} (${patrullaObj.tipoJornada} • ${patrullaObj.hora})`
+    : '';
+
   // 1. Notificar al compañero destinatario
   await crearNotificacion({
     tipo: 'NUEVA_SOLICITUD_CAMBIO',
-    titulo: `Nueva Solicitud de Cambio de ${tipoCambio === 'IMAGINARIA' ? 'Imaginaria' : 'Servicio'}`,
-    mensaje: `${solicitante.nombre} (${solicitante.empleo}) te ha propuesto un cambio para el ${fechaServicio}.${servicioDevolucionFecha ? ` A cambio ofrece realizar tu guardia del ${servicioDevolucionFecha}.` : ''}`,
+    titulo: esPatrulla
+      ? 'Nueva Solicitud de Cambio de Patrulla'
+      : `Nueva Solicitud de Cambio de ${tipoCambio === 'IMAGINARIA' ? 'Imaginaria' : 'Servicio'}`,
+    mensaje: esPatrulla
+      ? `${solicitante.nombre} (${solicitante.empleo}) te ha propuesto asumir la ${patLabel} del día ${nuevaSolicitud.fechaServicio} (cambio individual, 0 horas computables).`
+      : `${solicitante.nombre} (${solicitante.empleo}) te ha propuesto un cambio para el ${fechaServicio}.${servicioDevolucionFecha ? ` A cambio ofrece realizar tu guardia del ${servicioDevolucionFecha}.` : ''}`,
     destinatarioPersonaId: destinatario.id,
     destinatarioUid,
     linkTab: 'cambios',
     referenciaId: solicitudId,
-    cuadranteId,
-    servicioId,
+    cuadranteId: nuevaSolicitud.cuadranteId,
+    servicioId: nuevaSolicitud.servicioId,
   });
 
   // 2. Notificación de confirmación para el solicitante
   await crearNotificacion({
     tipo: 'NUEVA_SOLICITUD_CAMBIO',
-    titulo: 'Solicitud de Cambio Enviada',
-    mensaje: `Has propuesto un cambio de servicio para el ${fechaServicio} a ${destinatario.nombre}.${servicioDevolucionFecha ? ` Fecha propuesta de devolución: ${servicioDevolucionFecha}.` : ''} Queda pendiente de su aceptación.`,
+    titulo: esPatrulla ? 'Solicitud de Cambio de Patrulla Enviada' : 'Solicitud de Cambio Enviada',
+    mensaje: esPatrulla
+      ? `Has propuesto a ${destinatario.nombre} asumir la ${patLabel} del día ${nuevaSolicitud.fechaServicio}. Queda pendiente de su aceptación.`
+      : `Has propuesto un cambio de servicio para el ${fechaServicio} a ${destinatario.nombre}.${servicioDevolucionFecha ? ` Fecha propuesta de devolución: ${servicioDevolucionFecha}.` : ''} Queda pendiente de su aceptación.`,
     destinatarioPersonaId: solicitante.id,
     linkTab: 'cambios',
     referenciaId: solicitudId,
-    cuadranteId,
-    servicioId,
+    cuadranteId: nuevaSolicitud.cuadranteId,
+    servicioId: nuevaSolicitud.servicioId,
   });
 
   return {
@@ -2215,6 +2889,13 @@ export const responderSolicitudCompanero = async (params: {
       message: 'Has aceptado la solicitud. Ha sido remitida al administrador para su autorización definitiva.',
     };
   } else if (accion === 'CONTRAOFERTA') {
+    if (sol.tipoCambio === 'PATRULLA') {
+      return {
+        success: false,
+        message: 'Los cambios de patrulla se tramitan exclusivamente como cambio individual y no admiten contraoferta.',
+      };
+    }
+
     if (!contraofertaFecha) {
       return { success: false, message: 'Debes indicar una fecha para la contraoferta.' };
     }
@@ -2234,7 +2915,7 @@ export const responderSolicitudCompanero = async (params: {
         servicios,
         slotTipoA: sol.slotTipo,
         slotTipoB: contraofertaSlot,
-        tipoCambioA: sol.tipoCambio,
+        tipoCambioA: sol.tipoCambio as 'SERVICIO' | 'IMAGINARIA',
         tipoCambioB: tipoDevContra,
       });
       if (!checkContra.valido) {
@@ -2642,7 +3323,168 @@ export const resolverSolicitudAdmin = async (params: {
   servicios.forEach((s) => mapSrvsRes.set(s.id || s.fecha, s));
   servicios = Array.from(mapSrvsRes.values());
 
-  const esPermuta = Boolean(sol.servicioDevolucionFecha) || sol.modalidad === 'PERMUTA';
+  const esPatrullaAdmin = sol.tipoCambio === 'PATRULLA';
+  const esPermuta = !esPatrullaAdmin && (Boolean(sol.servicioDevolucionFecha) || sol.modalidad === 'PERMUTA');
+
+  if (esPatrullaAdmin) {
+    const targetPatrullaId = sol.patrullaId || sol.servicioId;
+    if (!targetPatrullaId) {
+      return { success: false, message: 'No se pudo identificar la patrulla asociada a esta solicitud.' };
+    }
+
+    const srvDiaPat = (servicios || []).find((s) => s.fecha === sol.fechaServicio);
+    const ausenciasPat = ((srvDiaPat as any)?.ausencias || []).map((a: any) => a?.personaId);
+    if (ausenciasPat.includes(destinatarioObj.id)) {
+      return {
+        success: false,
+        message: `No se puede aprobar el cambio de patrulla: ${destinatarioObj.nombre} tiene registrada una ausencia o permiso el ${sol.fechaServicio}.`,
+      };
+    }
+
+    let patrullaActualizada: Patrulla;
+    try {
+      patrullaActualizada = await sustituirPatrulla({
+        patrullaId: targetPatrullaId,
+        nuevaPersonaId: destinatarioObj.id,
+        motivo: sol.motivo?.trim() || 'Cambio individual de patrulla autorizado por Administración entre compañeros',
+        personas: personasList,
+        adminInfo,
+        forzarAdmin: false,
+        cuadranteId: sol.cuadranteId,
+      });
+    } catch (patErr: any) {
+      return {
+        success: false,
+        message: patErr?.message || 'No se pudo aplicar el cambio de patrulla por incompatibilidad reglamentaria.',
+      };
+    }
+
+    const codigoVerificacion = `DOC-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+    const documentoId = `doc-cambio-${Date.now()}`;
+
+    const documentoFirmado: DocumentoCambioFirmado = {
+      id: documentoId,
+      solicitudId: sol.id,
+      codigoVerificacion,
+      tipoCambio: 'PATRULLA',
+      tipoServicio: 'GUARDIA',
+      cuadranteId: sol.cuadranteId,
+      fechaEmision: now,
+      fechaServicioA: sol.fechaServicio,
+      slotTipoA: 'patrulla_ug',
+      patrullaId: patrullaActualizada.id,
+      patrullaNumero: patrullaActualizada.numeroSecuencial,
+      patrullaHora: patrullaActualizada.hora,
+      personaA: {
+        id: solicitanteObj.id,
+        nombre: solicitanteObj.nombre,
+        empleo: solicitanteObj.empleo,
+        grupo: solicitanteObj.grupo,
+        firma: sol.firmaSolicitante || 'FIRMA_ELECTRONICA_REGISTRADA',
+        fechaFirma: sol.fechaFirmaSolicitante || sol.fechaSolicitud,
+      },
+      personaB: {
+        id: destinatarioObj.id,
+        nombre: destinatarioObj.nombre,
+        empleo: destinatarioObj.empleo,
+        grupo: destinatarioObj.grupo,
+        firma: sol.firmaDestinatario || 'FIRMA_ELECTRONICA_REGISTRADA',
+        fechaFirma: sol.fechaFirmaDestinatario || now,
+      },
+      autorizacionAdmin: {
+        adminUid: adminInfo.uid,
+        adminNombre: adminInfo.nombre,
+        firma: firmaAdmin || 'FIRMA_ADMINISTRADOR',
+        fechaAutorizacion: now,
+        resolucion: 'AUTORIZADO',
+      },
+      detalles: `Autorización de cambio individual de Patrulla #${String(patrullaActualizada.numeroSecuencial).padStart(3, '0')} (${patrullaActualizada.tipoJornada} • ${patrullaActualizada.hora}, 0h computables) del día ${sol.fechaServicio}.`,
+      motivo: sol.motivo?.trim() || '',
+    };
+
+    memoryDocumentosFirmadosCache.unshift(documentoFirmado);
+    try {
+      await setDoc(doc(db, DOCUMENTOS_FIRMA_COLLECTION, documentoId), sanitizeForFirestore(documentoFirmado));
+    } catch (err: any) {
+      console.warn('Persistencia de documento firmado en Firestore diferida:', err.message || err);
+    }
+
+    sol.estado = 'APROBADA_ADMIN';
+    sol.firmaAdmin = firmaAdmin || 'FIRMA_ADMIN_REGISTRADA';
+    sol.fechaFirmaAdmin = now;
+    sol.documentoFirmadoId = documentoId;
+    saveLocalCache();
+
+    try {
+      await setDoc(
+        doc(db, SOLICITUDES_COLLECTION, solicitudId),
+        sanitizeForFirestore({
+          estado: 'APROBADA_ADMIN',
+          fechaResolucionAdmin: now,
+          adminResolucionUid: adminInfo.uid,
+          adminResolucionNombre: adminInfo.nombre,
+          firmaAdmin: sol.firmaAdmin,
+          fechaFirmaAdmin: now,
+          documentoFirmadoId: documentoId,
+        }),
+        { merge: true }
+      );
+    } catch (err: any) {
+      console.warn('Actualización de solicitud en Firestore diferida:', err.message || err);
+    }
+
+    await registrarAuditLog({
+      adminUid: adminInfo.uid,
+      adminNombre: adminInfo.nombre,
+      accion: 'APROBAR_CAMBIO_INDIVIDUAL',
+      cuadranteId: sol.cuadranteId,
+      fechaAfectada: sol.fechaServicio,
+      personaIdOriginal: sol.solicitantePersonaId,
+      personaIdReal: sol.destinatarioPersonaId,
+      personaNombre: sol.destinatarioNombre,
+      detalles: `CAMBIO INDIVIDUAL DE PATRULLA AUTORIZADO Y APLICADO por ${adminInfo.nombre} (Documento: ${codigoVerificacion}) en fecha ${sol.fechaServicio}. Patrulla #${String(patrullaActualizada.numeroSecuencial).padStart(3, '0')}: ${sol.solicitanteNombre} -> ${sol.destinatarioNombre}.`,
+    });
+
+    await crearNotificacion({
+      tipo: 'SOLICITUD_APROBADA_ADMIN',
+      titulo: 'Cambio de Patrulla Autorizado por Administración',
+      mensaje: `Tu cambio individual de la Patrulla #${String(patrullaActualizada.numeroSecuencial).padStart(3, '0')} (${sol.fechaServicio}) ha sido autorizado. Documento: ${codigoVerificacion}.`,
+      destinatarioPersonaId: sol.solicitantePersonaId,
+      referenciaId: solicitudId,
+      cuadranteId: sol.cuadranteId,
+      servicioId: sol.servicioId,
+      linkTab: 'mis-servicios',
+    });
+
+    await crearNotificacion({
+      tipo: 'SOLICITUD_APROBADA_ADMIN',
+      titulo: 'Cambio de Patrulla Autorizado por Administración',
+      mensaje: `Se ha autorizado tu asignación a la Patrulla #${String(patrullaActualizada.numeroSecuencial).padStart(3, '0')} del día ${sol.fechaServicio}. Documento: ${codigoVerificacion}.`,
+      destinatarioPersonaId: sol.destinatarioPersonaId,
+      referenciaId: solicitudId,
+      cuadranteId: sol.cuadranteId,
+      servicioId: sol.servicioId,
+      linkTab: 'mis-servicios',
+    });
+
+    await crearNotificacion({
+      tipo: 'SOLICITUD_APROBADA_ADMIN',
+      tipoServicio: 'GUARDIA',
+      titulo: `Cambio de Patrulla Autorizado: ${sol.solicitanteNombre} ➔ ${sol.destinatarioNombre}`,
+      mensaje: `Se ha autorizado el cambio individual de la Patrulla #${String(patrullaActualizada.numeroSecuencial).padStart(3, '0')} del ${sol.fechaServicio}. Documento emitido: ${codigoVerificacion}.`,
+      esParaAdmin: true,
+      linkTab: 'cuadrantes',
+      referenciaId: documentoId,
+      cuadranteId: sol.cuadranteId,
+      servicioId: sol.servicioId,
+    });
+
+    return {
+      success: true,
+      message: 'Cambio de patrulla autorizado y aplicado correctamente.',
+      documentoId,
+    };
+  }
 
   if (servicios && servicios.length > 0) {
     if (esPermuta && sol.servicioDevolucionFecha) {
@@ -2658,7 +3500,7 @@ export const resolverSolicitudAdmin = async (params: {
         servicios,
         slotTipoA: sol.slotTipo,
         slotTipoB: sol.servicioDevolucionSlot,
-        tipoCambioA: sol.tipoCambio,
+        tipoCambioA: (sol.tipoCambio === 'IMAGINARIA' ? 'IMAGINARIA' : 'SERVICIO'),
         tipoCambioB: tipoDevAdmin,
       });
       if (!checkPermuta.valido) {
@@ -2673,7 +3515,7 @@ export const resolverSolicitudAdmin = async (params: {
         destinatarioObj,
         sol.fechaServicio,
         servicios,
-        sol.tipoCambio || 'SERVICIO',
+        (sol.tipoCambio === 'IMAGINARIA' ? 'IMAGINARIA' : 'SERVICIO'),
         sol.slotTipo
       );
       if (!check.valido) {
@@ -2693,7 +3535,7 @@ export const resolverSolicitudAdmin = async (params: {
     id: documentoId,
     solicitudId: sol.id,
     codigoVerificacion,
-    tipoCambio: sol.tipoCambio || 'SERVICIO',
+    tipoCambio: (sol.tipoCambio === 'IMAGINARIA' ? 'IMAGINARIA' : 'SERVICIO'),
     cuadranteId: sol.cuadranteId,
     fechaEmision: now,
     fechaServicioA: sol.fechaServicio,
@@ -2724,7 +3566,7 @@ export const resolverSolicitudAdmin = async (params: {
       resolucion: 'AUTORIZADO',
     },
     detalles: `Autorización de cambio de ${sol.tipoCambio === 'IMAGINARIA' ? 'imaginaria' : 'guardia 24h'} correspondiente al día ${sol.fechaServicio}. ${sol.servicioDevolucionFecha ? `Incluye devolución acordada para el ${sol.servicioDevolucionFecha}.` : ''}`,
-    motivo: sol.motivo || 'Acuerdo de servicio entre partes',
+    motivo: sol.motivo?.trim() || '',
   };
 
   memoryDocumentosFirmadosCache.unshift(documentoFirmado);

@@ -10,6 +10,7 @@ import {
   esDiaLaborablePatrullas,
 } from '../../services/patrullaService';
 import { obtenerPersonalEnServicioOImaginaria } from '../../services/cuadranteService';
+import { FIREBASE_RUNTIME_ENV } from '../../firebase/config';
 import {
   X,
   Shield,
@@ -19,6 +20,7 @@ import {
   Sparkles,
   UserCheck,
   AlertCircle,
+  AlertTriangle,
   ShieldAlert,
   ChevronDown,
   ChevronUp,
@@ -172,7 +174,12 @@ export const CrearPatrullaModal: React.FC<CrearPatrullaModalProps> = ({
       onSuccess();
       onClose();
     } catch (err: any) {
-      setError(err.message || 'Error al programar la patrulla.');
+      const msg = err?.message || 'Error al programar la patrulla.';
+      if (msg.includes('WRITE BLOCKED')) {
+        setError('Vista Previa en modo Solo Lectura: las escrituras en Firestore están bloqueadas para proteger producción. Realiza esta acción en la app publicada en Vercel.');
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -204,7 +211,12 @@ export const CrearPatrullaModal: React.FC<CrearPatrullaModalProps> = ({
       onSuccess();
       onClose();
     } catch (err: any) {
-      setError(err.message || 'Error al generar rango de patrullas.');
+      const msg = err?.message || 'Error al generar rango de patrullas.';
+      if (msg.includes('WRITE BLOCKED')) {
+        setError('Vista Previa en modo Solo Lectura: las escrituras en Firestore están bloqueadas para proteger producción. Realiza esta acción en la app publicada en Vercel.');
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -266,6 +278,15 @@ export const CrearPatrullaModal: React.FC<CrearPatrullaModalProps> = ({
             Generación por Rango
           </button>
         </div>
+
+        {FIREBASE_RUNTIME_ENV.blockWrites && (
+          <div className="shrink-0 mx-4 mt-2.5 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>
+              <strong>Modo Vista Previa (Solo Lectura):</strong> los cambios en Firestore están bloqueados para proteger la base de datos de producción. Para crear patrullas o probar permutas reales usa la app publicada en Vercel.
+            </span>
+          </div>
+        )}
 
         {error && (
           <div className="shrink-0 mx-4 mt-2.5 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">

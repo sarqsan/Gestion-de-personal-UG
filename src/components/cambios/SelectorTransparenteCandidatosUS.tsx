@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   EvaluacionCandidatoUS,
   ResultadoTransparenciaCandidatosUS,
@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 
 interface SelectorTransparenteCandidatosUSProps {
+  unidad?: 'US' | 'UG' | 'PATRULLA';
   modalidad: 'PERMUTA' | 'CAMBIO_INDIVIDUAL';
   resultado: ResultadoTransparenciaCandidatosUS;
   destinatarioSeleccionadoId: string;
@@ -34,6 +35,7 @@ interface SelectorTransparenteCandidatosUSProps {
 }
 
 export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCandidatosUSProps> = ({
+  unidad = 'US',
   modalidad,
   resultado,
   destinatarioSeleccionadoId,
@@ -71,6 +73,12 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
   const [pestañaActiva, setPestañaActiva] = useState<'COMPATIBLES' | 'SIN_RECIPROCIDAD' | 'INCOMPATIBLES'>(
     compatibles.length > 0 ? 'COMPATIBLES' : sinReciprocidad.length > 0 ? 'SIN_RECIPROCIDAD' : 'INCOMPATIBLES'
   );
+
+  useEffect(() => {
+    if (modalidad !== 'PERMUTA' && pestañaActiva === 'SIN_RECIPROCIDAD') {
+      setPestañaActiva(compatibles.length > 0 ? 'COMPATIBLES' : 'INCOMPATIBLES');
+    }
+  }, [modalidad, pestañaActiva, compatibles.length]);
 
   // Control del acordeón de motivos desplegados por cada persona ID
   const [desplegados, setDesplegados] = useState<Record<string, boolean>>({});
@@ -129,7 +137,12 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
         <div className="flex items-center gap-2">
           <Users className="w-4 h-4 text-blue-600" />
           <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-            Evaluación de Compañeros U.S. ({totalEvaluados} evaluados)
+            {unidad === 'US'
+              ? 'Evaluación de Compañeros U.S.'
+              : unidad === 'PATRULLA'
+              ? 'Evaluación de Compañeros para Patrulla U.G.'
+              : 'Evaluación de Compañeros U.G.'}{' '}
+            ({totalEvaluados} evaluados)
           </span>
         </div>
         <button
@@ -148,7 +161,13 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
           <div className="flex items-center justify-between border-b border-slate-700 pb-2">
             <div className="flex items-center gap-1.5 font-bold text-blue-400">
               <Info className="w-4 h-4" />
-              <span>Guía de Transparencia de Turnos U.S.</span>
+              <span>
+                {unidad === 'US'
+                  ? 'Guía de Transparencia de Turnos U.S.'
+                  : unidad === 'PATRULLA'
+                  ? 'Guía de Compatibilidad de Patrullas U.G.'
+                  : 'Guía de Transparencia de Servicios U.G.'}
+              </span>
             </div>
             <button
               type="button"
@@ -166,7 +185,11 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
                 <span>1. Compatibles</span>
               </div>
               <p className="text-slate-300 leading-snug">
-                Compañeros con los que la operación es viable. Cumplen descansos reglamentarios de la U.S. (12h entre nocturnos, sin empalmes diurnos de 24h).
+                {unidad === 'US'
+                  ? 'Compañeros con los que la operación es viable. Cumplen descansos reglamentarios de la U.S. (12h entre nocturnos, sin empalmes diurnos de 24h).'
+                  : unidad === 'PATRULLA'
+                  ? 'Compañeros de ROL 2 aptos para asumir la patrulla (sin guardia 24h en D ni saliente de D-1, sin imaginaria en D ni D+1, ni otra patrulla ese día; imaginaria en D-1 permitida).'
+                  : 'Compañeros de tu mismo rol operativo aptos reglamentariamente. Cumplen el descanso obligatorio antes y después de cada guardia de 24h.'}
               </p>
             </div>
 
@@ -188,14 +211,18 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
                 <span>3. Incompatibles</span>
               </div>
               <p className="text-slate-300 leading-snug">
-                No pueden participar por descanso obligatorio (salida de nocturno $\rightarrow$ diurno), turno el mismo día, imaginaria o permiso concedido. Pulsa para ver el detalle.
+                {unidad === 'US'
+                  ? 'No pueden participar por descanso obligatorio (salida de nocturno → diurno), turno el mismo día, imaginaria o permiso concedido. Pulsa para ver el detalle.'
+                  : unidad === 'PATRULLA'
+                  ? 'No pueden realizar la patrulla por rol distinto a ROL 2, guardia en D o D-1, imaginaria en D o D+1, otra patrulla ese día o ausencia registrada.'
+                  : 'No pueden participar por descanso obligatorio (guardia o imaginaria el mismo día o días adyacentes D-1 / D+1) o ausencia/permiso registrado. Pulsa para ver el detalle.'}
               </p>
             </div>
           </div>
 
           <div className="pt-1 text-[11px] text-slate-300 flex items-center gap-1.5 border-t border-slate-800">
             <span className="font-bold text-slate-200">Procedimiento:</span>
-            <span>Elige un compañero en la pestaña verde $\rightarrow$ Completa el servicio $\rightarrow$ Firma electrónicamente.</span>
+            <span>Elige un compañero en la pestaña verde → Completa el servicio → Firma electrónicamente.</span>
           </div>
         </div>
       )}
@@ -284,6 +311,10 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
                 <p className="text-[11px] text-amber-700 leading-relaxed">
                   {modalidad === 'PERMUTA'
                     ? 'No se encontraron compañeros que puedan asumir tu turno y que a su vez dispongan de un servicio libre de solapamientos para devolver a cambio. Consulta las pestañas "Sin Devolución" e "Incompatibles" para ver los detalles.'
+                    : unidad === 'PATRULLA'
+                    ? 'Ningún compañero de ROL 2 de la U.G. cumple los requisitos reglamentarios de disponibilidad para asumir esta patrulla en la fecha seleccionada. Consulta la pestaña "Incompatibles" para ver los motivos.'
+                    : unidad === 'UG'
+                    ? 'Ningún compañero de tu mismo rol operativo en la U.G. cumple los requisitos de disponibilidad y descanso de 24h para esta fecha. Consulta la pestaña "Incompatibles" para ver los motivos.'
                     : 'Ningún compañero de la U.S. cumple los requisitos reglamentarios de disponibilidad y descansos para asumir este turno en la fecha seleccionada.'}
                 </p>
               </div>
@@ -321,7 +352,7 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
                             <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                               <span>{displayNombre(c.persona.nombre, c.persona.id)}</span>
                               <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 font-semibold">
-                                {c.persona.grupo || 'U.S.'}
+                                {c.persona.grupo || (unidad === 'US' ? 'U.S.' : 'U.G.')}
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
@@ -415,7 +446,7 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
                           <div className="font-bold text-slate-800 flex items-center gap-1.5">
                             <span>{displayNombre(c.persona.nombre, c.persona.id)}</span>
                             <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-200 text-slate-600">
-                              {c.persona.grupo || 'U.S.'}
+                              {c.persona.grupo || (unidad === 'US' ? 'U.S.' : 'U.G.')}
                             </span>
                           </div>
                           <span className="text-[10px] text-blue-700 font-semibold block mt-0.5">
@@ -470,7 +501,11 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
                 <span>Compañeros no disponibles por restricción reglamentaria</span>
               </div>
               <p className="text-[11px] text-rose-800 mt-1 leading-relaxed">
-                Estos compañeros han sido evaluados y <strong>no pueden realizar la operación</strong> debido a descansos obligatorios (prohibido empalme nocturno $\rightarrow$ diurno de 24h), turnos asignados el mismo día, imaginarias adyacentes o permisos.
+                {unidad === 'US'
+                  ? 'Estos compañeros han sido evaluados y no pueden realizar la operación debido a descansos obligatorios (prohibido empalme nocturno → diurno de 24h), turnos asignados el mismo día, imaginarias adyacentes o permisos.'
+                  : unidad === 'PATRULLA'
+                  ? 'Estos compañeros han sido evaluados y no pueden asumir la patrulla por rol operativo distinto a ROL 2, otra patrulla el mismo día, guardia en D o saliente de D-1, imaginaria en D o D+1, o ausencia registrada.'
+                  : 'Estos compañeros han sido evaluados y no pueden realizar el servicio por descanso obligatorio (guardia o imaginaria el mismo día o en días adyacentes D-1 / D+1) o por ausencia/permiso registrado.'}
               </p>
             </div>
 

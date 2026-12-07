@@ -115,6 +115,7 @@ export const UserPortalPage: React.FC = () => {
   const [isCambioModalOpen, setIsCambioModalOpen] = useState(false);
   const [preselectedServicioId, setPreselectedServicioId] = useState<string | undefined>(undefined);
   const [preselectedSlotTipo, setPreselectedSlotTipo] = useState<SlotServicioTipo | undefined>(undefined);
+  const [preselectedPatrullaId, setPreselectedPatrullaId] = useState<string | undefined>(undefined);
   const [selectedSolContraoferta, setSelectedSolContraoferta] = useState<SolicitudCambio | null>(null);
   const [selectedDocFirmadoId, setSelectedDocFirmadoId] = useState<string | null>(null);
   const [isAusenciaModalOpen, setIsAusenciaModalOpen] = useState(false);
@@ -309,6 +310,14 @@ export const UserPortalPage: React.FC = () => {
       if (currentPersona?.id) {
         const pats = await getPatrullas({ personaId: currentPersona.id });
         setMisPatrullas(pats);
+      }
+      if (userTipoServicio !== 'US') {
+        try {
+          const todasPats = await getPatrullas();
+          setTodasLasPatrullas(todasPats);
+        } catch {
+          // Ignorar fallo silencioso en recarga
+        }
       }
     };
 
@@ -1157,7 +1166,9 @@ export const UserPortalPage: React.FC = () => {
               <ArrowRightLeft className="w-5 h-5" />
             </div>
             <span className="text-xs font-bold text-slate-900 dark:text-white">Solicitar Permuta</span>
-            <span className="text-[10px] text-slate-400">Cambio entre personal</span>
+            <span className="text-[10px] text-slate-400">
+              {userTipoServicio === 'US' ? 'Turnos e imaginarias' : 'Servicios, imaginarias y patrullas'}
+            </span>
           </button>
 
           <button
@@ -1566,14 +1577,26 @@ export const UserPortalPage: React.FC = () => {
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div>
                             <h5 className="text-xs font-bold text-slate-900 dark:text-white">
-                              {formatUsuarioUGMasked(sol.solicitanteNombre, sol.solicitanteEmpleo, { ...maskOpts, targetPersonaId: sol.solicitantePersonaId })} solicita que cubras su guardia del {sol.fechaServicio}
+                              {sol.tipoCambio === 'PATRULLA'
+                                ? `${formatUsuarioUGMasked(sol.solicitanteNombre, sol.solicitanteEmpleo, { ...maskOpts, targetPersonaId: sol.solicitantePersonaId })} solicita que asumas su Patrulla #${String(sol.patrullaNumero || 0).padStart(3, '0')} del ${sol.fechaServicio}`
+                                : `${formatUsuarioUGMasked(sol.solicitanteNombre, sol.solicitanteEmpleo, { ...maskOpts, targetPersonaId: sol.solicitantePersonaId })} solicita que cubras su servicio del ${sol.fechaServicio}`}
                             </h5>
                             <p className="text-[11px] text-slate-500 mt-0.5">
-                              Tipo: <strong>{sol.tipoCambio === 'IMAGINARIA' ? 'Imaginaria' : 'Guardia 24h'}</strong> • Motivo: {sol.motivo || 'Sin motivo especificado'}
+                              Tipo:{' '}
+                              <strong>
+                                {sol.tipoCambio === 'PATRULLA'
+                                  ? `Patrulla U.G.${sol.patrullaHora ? ` (${sol.patrullaHora})` : ''} • 0h`
+                                  : sol.tipoCambio === 'IMAGINARIA'
+                                  ? 'Imaginaria'
+                                  : sol.tipoServicio === 'US'
+                                  ? 'Turno U.S. (12h)'
+                                  : 'Guardia 24h'}
+                              </strong>
+                              {sol.motivo && sol.motivo.trim() !== '' ? ` • Motivo: ${sol.motivo}` : ''}
                             </p>
-                            {sol.servicioDevolucionFecha && (
+                            {sol.tipoCambio !== 'PATRULLA' && sol.servicioDevolucionFecha && (
                               <p className="text-[11px] text-blue-600 font-semibold mt-0.5">
-                                Propone devolverte la guardia el: {sol.servicioDevolucionFecha}
+                                Propone devolverte el servicio el: {sol.servicioDevolucionFecha}
                               </p>
                             )}
                           </div>
@@ -1599,7 +1622,7 @@ export const UserPortalPage: React.FC = () => {
                               className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-xs cursor-pointer"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
-                              Responder / Contraofertar
+                              {sol.tipoCambio === 'PATRULLA' ? 'Responder Solicitud' : 'Responder / Contraofertar'}
                             </button>
                           )}
 
@@ -1636,7 +1659,9 @@ export const UserPortalPage: React.FC = () => {
                         <div className="flex items-center justify-between gap-3">
                           <div>
                             <h5 className="text-xs font-bold text-slate-900 dark:text-white">
-                              Permuta para el {sol.fechaServicio} a {formatUsuarioUGMasked(sol.destinatarioNombre, sol.destinatarioEmpleo, { ...maskOpts, targetPersonaId: sol.destinatarioPersonaId })}
+                              {sol.tipoCambio === 'PATRULLA'
+                                ? `Cambio de Patrulla #${String(sol.patrullaNumero || 0).padStart(3, '0')} del ${sol.fechaServicio} a ${formatUsuarioUGMasked(sol.destinatarioNombre, sol.destinatarioEmpleo, { ...maskOpts, targetPersonaId: sol.destinatarioPersonaId })}`
+                                : `Permuta / Cambio para el ${sol.fechaServicio} a ${formatUsuarioUGMasked(sol.destinatarioNombre, sol.destinatarioEmpleo, { ...maskOpts, targetPersonaId: sol.destinatarioPersonaId })}`}
                             </h5>
                             <span className="text-[11px] text-slate-500">
                               Enviada el {new Date(sol.fechaSolicitud).toLocaleDateString('es-ES')}
@@ -2235,42 +2260,77 @@ export const UserPortalPage: React.FC = () => {
             )}
 
             {/* TAB: MIS PATRULLAS (U.G. FASE 3 - 0 HORAS COMPUTABLES) */}
-            {activeTab === 'patrullas' && (
+            {activeTab === 'patrullas' && (() => {
+              const misPatrullasOrdenadas = [...misPatrullas].sort((a, b) => {
+                const aFutura = a.fecha >= hoyStr && (a.estado === 'PROGRAMADA' || a.estado === 'SUSTITUIDA') && a.personaId === currentPersona?.id;
+                const bFutura = b.fecha >= hoyStr && (b.estado === 'PROGRAMADA' || b.estado === 'SUSTITUIDA') && b.personaId === currentPersona?.id;
+                if (aFutura !== bFutura) return aFutura ? -1 : 1;
+                if (aFutura && bFutura) return a.fecha.localeCompare(b.fecha);
+                return b.fecha.localeCompare(a.fecha);
+              });
+              const primeraPatrullaCambiable = misPatrullasOrdenadas.find(
+                (p) => p.fecha >= hoyStr && (p.estado === 'PROGRAMADA' || p.estado === 'SUSTITUIDA') && p.personaId === currentPersona?.id
+              );
+
+              return (
               <div className="space-y-4">
                 <div className="p-4 rounded-2xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-2.5">
                     <Shield className="w-5 h-5 text-blue-700 dark:text-blue-400 shrink-0" />
                     <div>
                       <p className="font-bold text-blue-950 dark:text-blue-200">
-                        Módulo de Patrullas U.G. • Asignaciones Individuales
+                        Módulo de Patrullas U.G. • Cambio Individual de Patrulla (0h)
                       </p>
                       <p className="text-[11px] text-blue-800/80 dark:text-blue-300">
-                        Cada patrulla es de 1 sola persona y computa estrictamente <strong>0 horas computables</strong>. No altera descansos ni servicios de guardia.
+                        Cada patrulla es de 1 sola persona (0h computables). Puedes solicitar su cambio individual a otro compañero compatible de ROL 2 (requiere aceptación del compañero y autorización de Administración).
                       </p>
                     </div>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-900 dark:text-blue-200 text-[10px] font-black uppercase tracking-wider whitespace-nowrap self-start sm:self-auto">
-                    0 Horas Computables
-                  </span>
+                  <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
+                    {primeraPatrullaCambiable && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreselectedServicioId(undefined);
+                          setPreselectedSlotTipo(undefined);
+                          setPreselectedPatrullaId(primeraPatrullaCambiable.id);
+                          setIsCambioModalOpen(true);
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap"
+                      >
+                        <ArrowRightLeft className="w-3.5 h-3.5" />
+                        <span>Permutar Patrulla</span>
+                      </button>
+                    )}
+                    <span className="px-2.5 py-1 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-900 dark:text-blue-200 text-[10px] font-black uppercase tracking-wider whitespace-nowrap">
+                      0h Computables
+                    </span>
+                  </div>
                 </div>
 
-                {misPatrullas.length === 0 ? (
+                {misPatrullasOrdenadas.length === 0 ? (
                   <div className="text-center py-12 border border-dashed border-slate-200 dark:border-slate-800 rounded-3xl p-6 text-xs text-slate-400 space-y-2">
                     <Shield className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
                     <p className="font-semibold text-slate-600 dark:text-slate-300">
                       No tienes patrullas asignadas actualmente.
                     </p>
                     <p className="text-[11px] text-slate-400">
-                      Las patrullas se planifican de manera independiente por Administración según la equidad de la plantilla.
+                      Las patrullas se planifican de manera independiente por Administración según la equidad de la plantilla (ROL 2).
                     </p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {misPatrullas.map((pat) => {
+                    {misPatrullasOrdenadas.map((pat) => {
                       const esNoche = pat.tipoJornada === 'NOCHE';
                       const esSustituida = pat.estado === 'SUSTITUIDA';
                       const sustituto = pat.personaSustitutaId ? (personasResueltas || []).find((p) => p.id === pat.personaSustitutaId) : null;
                       const numFormateado = `PAT-${String(pat.numeroSecuencial).padStart(3, '0')}`;
+                      const solPendientePat = (solicitudes || []).find(
+                        (s) =>
+                          s.tipoCambio === 'PATRULLA' &&
+                          (s.patrullaId === pat.id || s.servicioId === pat.id) &&
+                          (s.estado === 'PENDIENTE_COMPAÑERO' || s.estado === 'PENDIENTE_ADMIN')
+                      );
 
                       return (
                         <div
@@ -2359,32 +2419,65 @@ export const UserPortalPage: React.FC = () => {
                               )}
                             </div>
                           )}
+
+                          {pat.fecha >= hoyStr &&
+                            (pat.estado === 'PROGRAMADA' || pat.estado === 'SUSTITUIDA') &&
+                            pat.personaId === currentPersona?.id && (
+                              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                                {solPendientePat ? (
+                                  <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                                    ⏳ Cambio en trámite ({solPendientePat.estado === 'PENDIENTE_ADMIN' ? 'Pendiente Admin' : 'Pendiente Compañero'})
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-slate-400">
+                                    Cambio individual (sin devolución)
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPreselectedServicioId(undefined);
+                                    setPreselectedSlotTipo(undefined);
+                                    setPreselectedPatrullaId(pat.id);
+                                    setIsCambioModalOpen(true);
+                                  }}
+                                  className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer shrink-0"
+                                >
+                                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                                  <span>Permutar Patrulla</span>
+                                </button>
+                              </div>
+                            )}
                         </div>
                       );
                     })}
                   </div>
                 )}
               </div>
-            )}
+              );
+            })()}
           </div>
         </div>
 
         {/* Modales */}
-        {currentPersona && cuadranteActivo && (
+        {currentPersona && (cuadranteActivo || todasLasPatrullas.length > 0 || misPatrullas.length > 0) && (
           <SolicitarCambioModal
             isOpen={isCambioModalOpen}
             onClose={() => {
               setIsCambioModalOpen(false);
               setPreselectedServicioId(undefined);
               setPreselectedSlotTipo(undefined);
+              setPreselectedPatrullaId(undefined);
             }}
-            cuadranteId={cuadranteActivo.id}
+            cuadranteId={cuadranteActivo?.id || ''}
             currentPersona={currentPersona}
             currentUid={currentCuenta?.uid}
             personas={personasResueltas}
             servicios={servicios}
+            patrullas={todasLasPatrullas.length > 0 ? todasLasPatrullas : misPatrullas}
             preselectedServicioId={preselectedServicioId}
             preselectedSlotTipo={preselectedSlotTipo}
+            preselectedPatrullaId={preselectedPatrullaId}
             isAdmin={false}
             onSuccess={cargarDatos}
           />

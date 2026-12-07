@@ -144,9 +144,15 @@ export const VerDocumentoCambioModal: React.FC<VerDocumentoCambioModalProps> = (
 
   const handleDescargarTxt = () => {
     if (!doc) return;
+    const esPatrullaDoc = doc.tipoCambio === 'PATRULLA';
+    const patrullaTexto = esPatrullaDoc
+      ? `Patrulla #${String(doc.patrullaNumero || 0).padStart(3, '0')}${doc.patrullaHora ? ` (${doc.patrullaHora})` : ''} • 0h computables`
+      : '';
+    const motivoBloque =
+      doc.motivo && doc.motivo.trim() !== '' ? `\nMOTIVO DECLARADO:\n${doc.motivo}\n` : '';
     const content = `================================================================================
 PORTAL DE PERSONAL • UNIDAD DE GESTIÓN (U.G.)
-DILIGENCIA DE AUTORIZACIÓN DE CAMBIO DE SERVICIO / IMAGINARIA
+${esPatrullaDoc ? 'DILIGENCIA DE AUTORIZACIÓN DE CAMBIO INDIVIDUAL DE PATRULLA U.G.' : 'DILIGENCIA DE AUTORIZACIÓN DE CAMBIO DE SERVICIO / IMAGINARIA'}
 ================================================================================
 CÓDIGO CSV: ${doc.codigoVerificacion}
 FECHA EMISIÓN: ${new Date(doc.fechaEmision).toLocaleString('es-ES')}
@@ -157,15 +163,13 @@ REF DOCUMENTO: ${doc.id}
 SOLICITANTE (Cede el servicio):
 - Nombre: ${nombreA}
 - Rol: ${doc.personaA.empleo} | Grupo: ${doc.personaA.grupo}
-- Fecha cedida: ${doc.fechaServicioA} (09:00 a 09:00)
+- ${esPatrullaDoc ? `Patrulla cedida: ${doc.fechaServicioA} — ${patrullaTexto}` : `Fecha cedida: ${doc.fechaServicioA} (09:00 a 09:00)`}
 
 DESTINATARIO (Realiza el servicio):
 - Nombre: ${nombreB}
 - Rol: ${doc.personaB.empleo} | Grupo: ${doc.personaB.grupo}
-- Devolución acordada: ${doc.fechaServicioB ? `${doc.fechaServicioB} (09:00 a 09:00)` : 'Sin devolución fijada'}
-
-MOTIVO DECLARADO:
-${doc.motivo}
+- ${esPatrullaDoc ? 'Modalidad: Cambio individual de patrulla (sin devolución)' : `Devolución acordada: ${doc.fechaServicioB ? `${doc.fechaServicioB} (09:00 a 09:00)` : 'Sin devolución fijada'}`}
+${motivoBloque}
 
 2. REGISTRO DE FIRMAS ELECTRÓNICAS Y RESOLUCIÓN DE ADMINISTRACIÓN:
 --------------------------------------------------------------------------------
@@ -267,7 +271,9 @@ Documento firmado electrónicamente según el protocolo de la Unidad.
                   PORTAL DE PERSONAL • UNIDAD DE GESTIÓN (U.G.)
                 </div>
                 <h1 className="text-base sm:text-lg font-black uppercase tracking-tight text-slate-900">
-                  DILIGENCIA DE AUTORIZACIÓN DE CAMBIO DE SERVICIO / IMAGINARIA
+                  {doc.tipoCambio === 'PATRULLA'
+                    ? 'DILIGENCIA DE AUTORIZACIÓN DE CAMBIO INDIVIDUAL DE PATRULLA U.G.'
+                    : 'DILIGENCIA DE AUTORIZACIÓN DE CAMBIO DE SERVICIO / IMAGINARIA'}
                 </h1>
                 <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-4 text-[11px] font-mono text-slate-700 pt-1">
                   <span>
@@ -312,7 +318,20 @@ Documento firmado electrónicamente según el protocolo de la Unidad.
                         <strong>{doc.personaA.grupo}</strong>
                       </div>
                       <div className="text-[11px] text-slate-700">
-                        Fecha cedida: <strong>{doc.fechaServicioA}</strong> (09:00 a 09:00)
+                        {doc.tipoCambio === 'PATRULLA' ? (
+                          <>
+                            Patrulla cedida:{' '}
+                            <strong>
+                              Patrulla #{String(doc.patrullaNumero || 0).padStart(3, '0')}
+                              {doc.patrullaHora ? ` (${doc.patrullaHora})` : ''} • {doc.fechaServicioA}
+                            </strong>{' '}
+                            (0h computables)
+                          </>
+                        ) : (
+                          <>
+                            Fecha cedida: <strong>{doc.fechaServicioA}</strong> (09:00 a 09:00)
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -326,7 +345,9 @@ Documento firmado electrónicamente según el protocolo de la Unidad.
                         <strong>{doc.personaB.grupo}</strong>
                       </div>
                       <div className="text-[11px] text-slate-700">
-                        {doc.fechaServicioB ? (
+                        {doc.tipoCambio === 'PATRULLA' ? (
+                          <span className="text-slate-600 italic">Cambio individual de patrulla (sin devolución)</span>
+                        ) : doc.fechaServicioB ? (
                           <>
                             Devolución acordada: <strong>{doc.fechaServicioB}</strong> (09:00 a 09:00)
                           </>
@@ -338,13 +359,15 @@ Documento firmado electrónicamente según el protocolo de la Unidad.
                   </div>
                 </div>
 
-                {/* Motivo registrado */}
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-0.5">
-                    Motivo declarado:
-                  </span>
-                  <span className="font-medium text-slate-800">{doc.motivo}</span>
-                </div>
+                {/* Motivo registrado (solo si existe) */}
+                {doc.motivo && doc.motivo.trim() !== '' && (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-0.5">
+                      Motivo declarado:
+                    </span>
+                    <span className="font-medium text-slate-800">{doc.motivo}</span>
+                  </div>
+                )}
 
                 {/* Cuadro de Firmas Digitales */}
                 <div className="pt-2">

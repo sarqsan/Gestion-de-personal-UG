@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Persona, ServicioDia, SlotServicioTipo } from '../../types';
+import { Patrulla } from '../../types/patrullaTypes';
 import {
   crearSolicitudCambio,
   validarViabilidadCambio,
@@ -8,6 +9,9 @@ import {
   CandidatoPermuta,
   evaluarCandidatosPermutaUS,
   evaluarCandidatosCambioIndividualUS,
+  evaluarCandidatosPermutaUG,
+  evaluarCandidatosCambioIndividualUG,
+  evaluarCandidatosCambioPatrulla,
   ResultadoTransparenciaCandidatosUS,
 } from '../../services/cambiosService';
 import { SelectorTransparenteCandidatosUS } from './SelectorTransparenteCandidatosUS';
@@ -33,8 +37,10 @@ interface SolicitarCambioModalProps {
   currentUid?: string;
   personas: Persona[];
   servicios: ServicioDia[];
+  patrullas?: Patrulla[];
   preselectedServicioId?: string;
   preselectedSlotTipo?: SlotServicioTipo;
+  preselectedPatrullaId?: string;
   isAdmin?: boolean;
   onSuccess: () => void;
 }
@@ -47,8 +53,10 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
   currentUid,
   personas,
   servicios,
+  patrullas = [],
   preselectedServicioId,
   preselectedSlotTipo,
+  preselectedPatrullaId,
   isAdmin = false,
   onSuccess,
 }) => {
@@ -59,17 +67,18 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     currentPersona.grupo === 'US_SEGURIDAD' ||
     (servicios && servicios.length > 0 && (servicios[0] as any).diurno !== undefined);
 
-  // 1. Filtrar servicios futuros asignados a currentPersona (tanto titulares como imaginarias)
+  // 1. Filtrar servicios y patrullas futuras asignadas a currentPersona
   const misServiciosFuturos = useMemo(() => {
     const lista: {
       servicio: ServicioDia;
       slotTipo: SlotServicioTipo;
-      tipoCambio: 'SERVICIO' | 'IMAGINARIA';
+      tipoCambio: 'SERVICIO' | 'IMAGINARIA' | 'PATRULLA';
       tipoTurnoUS?: 'DIURNO' | 'NOCTURNO' | 'IMAGINARIA';
       esTitularOriginal: boolean;
       label: string;
       horarioTexto?: string;
       key: string;
+      patrulla?: Patrulla;
     }[] = [];
 
     (servicios || []).forEach((sRaw) => {
@@ -221,33 +230,84 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
       }
     });
 
+    if (!isUS) {
+      (patrullas || []).forEach((pat) => {
+        if (
+          pat &&
+          pat.personaId === currentPersona.id &&
+          pat.fecha >= hoyStr &&
+          pat.estado !== 'CANCELADA' &&
+          pat.estado !== 'REALIZADA'
+        ) {
+          const numFmt = `PAT-${String(pat.numeroSecuencial).padStart(3, '0')}`;
+          lista.push({
+            servicio: {
+              id: pat.id,
+              cuadranteId: pat.cuadranteId || cuadranteId,
+              fecha: pat.fecha,
+            } as ServicioDia,
+            slotTipo: 'patrulla_ug',
+            tipoCambio: 'PATRULLA',
+            esTitularOriginal: !pat.personaOriginalId || pat.personaOriginalId === currentPersona.id,
+            label: `${pat.fecha} — ${numFmt} (${pat.tipoJornada})`,
+            horarioTexto: `${pat.hora} • 0h computables`,
+            key: `patrulla_${pat.id}`,
+            patrulla: pat,
+          });
+        }
+      });
+    }
+
     return lista.sort((a, b) => a.servicio.fecha.localeCompare(b.servicio.fecha));
-  }, [servicios, currentPersona.id, hoyStr, isUS]);
+  }, [servicios, patrullas, currentPersona.id, hoyStr, isUS, cuadranteId]);
 
   const [modalidad, setModalidad] = useState<'PERMUTA' | 'CAMBIO_INDIVIDUAL'>('PERMUTA');
+  const [categoriaFiltro, setCategoriaFiltro] = useState<'TODAS' | 'SERVICIO' | 'IMAGINARIA' | 'PATRULLA'>('TODAS');
   const [selectedServicioKey, setSelectedServicioKey] = useState<string>('');
   const [destinatarioId, setDestinatarioId] = useState<string>('');
   const [servicioPermutaKey, setServicioPermutaKey] = useState<string>('');
   const [proponeDevolucion, setProponeDevolucion] = useState<boolean>(false);
   const [fechaDevolucionPropuesta, setFechaDevolucionPropuesta] = useState<string>('');
-  const [motivo, setMotivo] = useState<string>('');
-  const [firmaDigitalPin, setFirmaDigitalPin] = useState<string>('');
   const [firmaAceptada, setFirmaAceptada] = useState<boolean>(true);
   const [enviando, setEnviando] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [solicitudEnviadaConExito, setSolicitudEnviadaConExito] = useState<{
     modalidad: 'PERMUTA' | 'CAMBIO_INDIVIDUAL';
+    tipoCambio: 'SERVICIO' | 'IMAGINARIA' | 'PATRULLA';
     destinatarioNombre: string;
     destinatarioEmpleo: string;
     fecha: string;
     fechaDevolucion?: string;
   } | null>(null);
 
-  // Inicializar o auto-seleccionar servicio si viene preseleccionado
+  const serviciosFiltradosCategoria = useMemo(() => {
+    if (isUS || categoriaFiltro === 'TODAS') return misServiciosFuturos;
+    return misServiciosFuturos.filter((item) => item.tipoCambio === categoriaFiltro);
+  }, [misServiciosFuturos, categoriaFiltro, isUS]);
+
+  // Inicializar o auto-seleccionar servicio o patrulla si viene preseleccionado
   useEffect(() => {
     if (!isOpen) {
       setSolicitudEnviadaConExito(null);
+      setSelectedServicioKey('');
+      setDestinatarioId('');
+      setServicioPermutaKey('');
+      setProponeDevolucion(false);
+      setFechaDevolucionPropuesta('');
+      setErrorMsg(null);
+      setModalidad('PERMUTA');
+      setCategoriaFiltro('TODAS');
       return;
+    }
+
+    if (preselectedPatrullaId) {
+      const matchPat = misServiciosFuturos.find((item) => item.patrulla?.id === preselectedPatrullaId);
+      if (matchPat) {
+        setCategoriaFiltro('PATRULLA');
+        setSelectedServicioKey(matchPat.key);
+        setModalidad('CAMBIO_INDIVIDUAL');
+        return;
+      }
     }
 
     if (preselectedServicioId) {
@@ -257,26 +317,34 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
           (!preselectedSlotTipo || item.slotTipo === preselectedSlotTipo)
       );
       if (match) {
+        setCategoriaFiltro(match.tipoCambio);
         setSelectedServicioKey(match.key);
         return;
       }
     }
 
-    if (misServiciosFuturos.length === 1) {
-      setSelectedServicioKey(misServiciosFuturos[0].key);
-    } else if (misServiciosFuturos.length > 0 && !selectedServicioKey) {
+    if (misServiciosFuturos.length > 0 && !selectedServicioKey) {
       setSelectedServicioKey(misServiciosFuturos[0].key);
     }
-  }, [isOpen, preselectedServicioId, preselectedSlotTipo, misServiciosFuturos]);
+  }, [isOpen, preselectedPatrullaId, preselectedServicioId, preselectedSlotTipo, misServiciosFuturos]);
 
-  // Selección activa del servicio a cambiar
+  // Selección activa del servicio o patrulla a cambiar
   const itemSeleccionado = misServiciosFuturos.find(
     (item) => item.key === selectedServicioKey
   );
+  const esPatrullaSeleccionada = itemSeleccionado?.tipoCambio === 'PATRULLA';
+
+  useEffect(() => {
+    if (esPatrullaSeleccionada && modalidad !== 'CAMBIO_INDIVIDUAL') {
+      setModalidad('CAMBIO_INDIVIDUAL');
+      setProponeDevolucion(false);
+      setFechaDevolucionPropuesta('');
+    }
+  }, [esPatrullaSeleccionada, modalidad]);
 
   // 1. Candidatos viables para PERMUTA simultánea (evalúa la viabilidad atómica del resultado final)
   const candidatosPermuta: CandidatoPermuta[] = useMemo(() => {
-    if (!itemSeleccionado) return [];
+    if (!itemSeleccionado || itemSeleccionado.tipoCambio === 'PATRULLA') return [];
     return getCandidatosViablesPermuta(
       currentPersona,
       itemSeleccionado.servicio.fecha,
@@ -288,12 +356,23 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     );
   }, [itemSeleccionado, currentPersona, servicios, personas, hoyStr]);
 
-  // Transparencia U.S. de Candidatos en PERMUTAS (Compatibles, Sin Reciprocidad e Incompatibles)
-  const resultadoTransparenciaPermutaUS: ResultadoTransparenciaCandidatosUS = useMemo(() => {
-    if (!isUS || !itemSeleccionado) {
+  // Transparencia de Candidatos en PERMUTAS (Compatibles, Sin Reciprocidad e Incompatibles) para U.S. y U.G.
+  const resultadoTransparenciaPermuta: ResultadoTransparenciaCandidatosUS = useMemo(() => {
+    if (!itemSeleccionado || itemSeleccionado.tipoCambio === 'PATRULLA') {
       return { compatibles: [], sinReciprocidad: [], incompatibles: [], todos: [], totalEvaluados: 0 };
     }
-    return evaluarCandidatosPermutaUS({
+    if (isUS) {
+      return evaluarCandidatosPermutaUS({
+        solicitante: currentPersona,
+        fechaServicioA: itemSeleccionado.servicio.fecha,
+        servicios,
+        personas,
+        slotTipoA: itemSeleccionado.slotTipo,
+        tipoCambioA: itemSeleccionado.tipoCambio,
+        hoyStr,
+      });
+    }
+    return evaluarCandidatosPermutaUG({
       solicitante: currentPersona,
       fechaServicioA: itemSeleccionado.servicio.fecha,
       servicios,
@@ -304,64 +383,55 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     });
   }, [isUS, itemSeleccionado, currentPersona, servicios, personas, hoyStr]);
 
-  // 2. Calcular compañeros COMPATIBLES para cambio individual unilateral
-  const candidatosCompatibles = useMemo(() => {
-    if (!itemSeleccionado) return [];
-
-    const fechaServicio = itemSeleccionado.servicio.fecha;
-    const esImaginaria = itemSeleccionado.tipoCambio === 'IMAGINARIA';
-
-    // Filtrar personas: en US todo el personal de la US; en UG mismo rol operativo
-    const companerosFiltrados = isUS
-      ? personas.filter(
-          (p) =>
-            p.activo &&
-            p.id !== currentPersona.id &&
-            (p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' || currentPersona.tipoServicio === 'US')
-        )
-      : personas.filter(
-          (p) => p.activo && p.empleo === currentPersona.empleo && p.id !== currentPersona.id
-        );
-
-    // Evaluar compatibilidad con el motor de reglas individual
-    const compatibles = companerosFiltrados.filter((dest) => {
-      const check = validarViabilidadCambio(
-        currentPersona,
-        dest,
-        fechaServicio,
-        servicios,
-        esImaginaria ? 'IMAGINARIA' : 'SERVICIO',
-        itemSeleccionado.slotTipo,
-        itemSeleccionado.tipoTurnoUS
-      );
-      return check.valido;
-    });
-
-    return compatibles.sort((a, b) => a.nombre.localeCompare(b.nombre));
-  }, [itemSeleccionado, personas, currentPersona, servicios, isUS]);
-
-  // Transparencia U.S. de Candidatos en CAMBIOS INDIVIDUALES (Compatibles e Incompatibles con detalle)
-  const resultadoTransparenciaCambioUS: ResultadoTransparenciaCandidatosUS = useMemo(() => {
-    if (!isUS || !itemSeleccionado) {
+  // Transparencia de Candidatos en PATRULLAS (U.G. ROL 2 exclusivo)
+  const resultadoTransparenciaPatrulla: ResultadoTransparenciaCandidatosUS = useMemo(() => {
+    if (!itemSeleccionado || itemSeleccionado.tipoCambio !== 'PATRULLA' || !itemSeleccionado.patrulla) {
       return { compatibles: [], sinReciprocidad: [], incompatibles: [], todos: [], totalEvaluados: 0 };
     }
-    return evaluarCandidatosCambioIndividualUS({
+    return evaluarCandidatosCambioPatrulla({
+      solicitante: currentPersona,
+      patrulla: itemSeleccionado.patrulla,
+      servicios,
+      patrullas,
+      personas,
+    });
+  }, [itemSeleccionado, currentPersona, servicios, patrullas, personas]);
+
+  // Transparencia de Candidatos en CAMBIOS INDIVIDUALES (Compatibles e Incompatibles con detalle) para U.S. y U.G.
+  const resultadoTransparenciaCambio: ResultadoTransparenciaCandidatosUS = useMemo(() => {
+    if (!itemSeleccionado) {
+      return { compatibles: [], sinReciprocidad: [], incompatibles: [], todos: [], totalEvaluados: 0 };
+    }
+    if (itemSeleccionado.tipoCambio === 'PATRULLA') {
+      return resultadoTransparenciaPatrulla;
+    }
+    if (isUS) {
+      return evaluarCandidatosCambioIndividualUS({
+        solicitante: currentPersona,
+        fechaServicio: itemSeleccionado.servicio.fecha,
+        servicios,
+        personas,
+        slotTipo: itemSeleccionado.slotTipo,
+        tipoCambio: itemSeleccionado.tipoCambio,
+        tipoTurnoUSParam: itemSeleccionado.tipoTurnoUS,
+      });
+    }
+    return evaluarCandidatosCambioIndividualUG({
       solicitante: currentPersona,
       fechaServicio: itemSeleccionado.servicio.fecha,
       servicios,
       personas,
-      slotTipo: itemSeleccionado.slotTipo,
-      tipoCambio: itemSeleccionado.tipoCambio,
-      tipoTurnoUSParam: itemSeleccionado.tipoTurnoUS,
     });
-  }, [isUS, itemSeleccionado, currentPersona, servicios, personas]);
+  }, [isUS, itemSeleccionado, currentPersona, servicios, personas, resultadoTransparenciaPatrulla]);
+
+  const candidatosCompatibles = useMemo(() => {
+    return resultadoTransparenciaCambio.compatibles.map((c) => c.persona);
+  }, [resultadoTransparenciaCambio]);
 
   // Auto-seleccionar primer candidato compatible al cambiar de modalidad o servicio
   useEffect(() => {
-    if (modalidad === 'PERMUTA') {
-      const listaCompatibles = isUS
-        ? resultadoTransparenciaPermutaUS.compatibles.map((c) => c.persona)
-        : candidatosPermuta.map((c) => c.persona);
+    if (modalidad === 'PERMUTA' && !esPatrullaSeleccionada) {
+      const listaCompatibles = resultadoTransparenciaPermuta.compatibles.map((c) => c.persona);
 
       if (listaCompatibles.length > 0) {
         if (!destinatarioId || !listaCompatibles.some((p) => p.id === destinatarioId)) {
@@ -371,9 +441,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
         setDestinatarioId('');
       }
     } else {
-      const listaCompatibles = isUS
-        ? resultadoTransparenciaCambioUS.compatibles.map((c) => c.persona)
-        : candidatosCompatibles;
+      const listaCompatibles = candidatosCompatibles;
 
       if (listaCompatibles.length > 0) {
         if (!destinatarioId || !listaCompatibles.some((p) => p.id === destinatarioId)) {
@@ -385,30 +453,26 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     }
   }, [
     modalidad,
-    isUS,
-    candidatosPermuta,
+    esPatrullaSeleccionada,
     candidatosCompatibles,
-    resultadoTransparenciaPermutaUS,
-    resultadoTransparenciaCambioUS,
+    resultadoTransparenciaPermuta,
   ]);
 
   const destinatarioSeleccionado = personas.find((p) => p.id === destinatarioId);
 
   // Servicios disponibles del compañero para permutar
   const serviciosPermutaDisponibles = useMemo(() => {
-    if (modalidad !== 'PERMUTA' || !destinatarioId) return [];
-    if (isUS) {
-      const candUS = resultadoTransparenciaPermutaUS.compatibles.find(
-        (c) => c.persona.id === destinatarioId
-      );
-      if (candUS && candUS.serviciosViables) return candUS.serviciosViables;
-    }
+    if (modalidad !== 'PERMUTA' || esPatrullaSeleccionada || !destinatarioId) return [];
+    const candTrans = resultadoTransparenciaPermuta.compatibles.find(
+      (c) => c.persona.id === destinatarioId
+    );
+    if (candTrans && candTrans.serviciosViables) return candTrans.serviciosViables;
     const cand = candidatosPermuta.find((c) => c.persona.id === destinatarioId);
     return cand ? cand.serviciosViables : [];
-  }, [modalidad, destinatarioId, isUS, resultadoTransparenciaPermutaUS, candidatosPermuta]);
+  }, [modalidad, esPatrullaSeleccionada, destinatarioId, resultadoTransparenciaPermuta, candidatosPermuta]);
 
   useEffect(() => {
-    if (modalidad === 'PERMUTA') {
+    if (modalidad === 'PERMUTA' && !esPatrullaSeleccionada) {
       if (serviciosPermutaDisponibles.length > 0) {
         if (
           !servicioPermutaKey ||
@@ -424,20 +488,36 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
         setServicioPermutaKey('');
       }
     }
-  }, [modalidad, serviciosPermutaDisponibles]);
+  }, [modalidad, esPatrullaSeleccionada, serviciosPermutaDisponibles]);
 
   const servicioPermutaSeleccionado = useMemo(() => {
-    if (modalidad !== 'PERMUTA' || !servicioPermutaKey) return null;
+    if (modalidad !== 'PERMUTA' || esPatrullaSeleccionada || !servicioPermutaKey) return null;
     return (
       serviciosPermutaDisponibles.find(
         (s) => `${s.servicioId}_${s.slotTipo}` === servicioPermutaKey
       ) || null
     );
-  }, [modalidad, servicioPermutaKey, serviciosPermutaDisponibles]);
+  }, [modalidad, esPatrullaSeleccionada, servicioPermutaKey, serviciosPermutaDisponibles]);
 
   // Pre-validación en tiempo real
   const validacionEnVivo = useMemo(() => {
     if (!itemSeleccionado || !destinatarioSeleccionado) return null;
+
+    if (itemSeleccionado.tipoCambio === 'PATRULLA') {
+      const esComp = resultadoTransparenciaPatrulla.compatibles.some(
+        (c) => c.persona.id === destinatarioSeleccionado.id
+      );
+      if (esComp) {
+        return { valido: true };
+      }
+      const incomp = resultadoTransparenciaPatrulla.incompatibles.find(
+        (c) => c.persona.id === destinatarioSeleccionado.id
+      );
+      return {
+        valido: false,
+        motivo: incomp?.motivos[0]?.descripcion || 'El compañero no cumple los requisitos para realizar esta patrulla.',
+      };
+    }
 
     if (modalidad === 'PERMUTA') {
       if (!servicioPermutaSeleccionado) return null;
@@ -470,6 +550,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     servicioPermutaSeleccionado,
     currentPersona,
     servicios,
+    resultadoTransparenciaPatrulla,
   ]);
 
   // Posibles guardias o imaginarias del destinatario para proponer devolución en cambio individual
@@ -607,34 +688,46 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     const srvDevolucion = serviciosDestinatarioFuturos.find((s) => s.fecha === fechaDevolucionPropuesta);
 
     try {
+      const esPatrulla = itemSeleccionado.tipoCambio === 'PATRULLA';
+      const modalidadEfectiva: 'PERMUTA' | 'CAMBIO_INDIVIDUAL' = esPatrulla ? 'CAMBIO_INDIVIDUAL' : modalidad;
       const res = await crearSolicitudCambio({
         cuadranteId: itemSeleccionado.servicio?.cuadranteId || cuadranteId,
         tipoCambio: itemSeleccionado.tipoCambio,
-        modalidad,
+        modalidad: modalidadEfectiva,
         servicioId: itemSeleccionado.servicio.id,
         fechaServicio: itemSeleccionado.servicio.fecha,
         puesto: currentPersona.empleo,
         slotTipo: itemSeleccionado.slotTipo,
+        patrullaId: itemSeleccionado.patrulla?.id,
+        patrulla: itemSeleccionado.patrulla,
+        patrullas: esPatrulla ? patrullas : undefined,
         solicitante: currentPersona,
         solicitanteUid: currentUid,
         destinatario: destinatarioSeleccionado,
-        motivo,
         servicioDevolucionId:
-          modalidad === 'PERMUTA'
+          esPatrulla
+            ? undefined
+            : modalidadEfectiva === 'PERMUTA'
             ? servicioPermutaSeleccionado?.servicioId
             : srvDevolucion?.id,
         servicioDevolucionFecha:
-          modalidad === 'PERMUTA'
+          esPatrulla
+            ? undefined
+            : modalidadEfectiva === 'PERMUTA'
             ? servicioPermutaSeleccionado?.fecha
             : proponeDevolucion
             ? fechaDevolucionPropuesta
             : undefined,
         servicioDevolucionSlot:
-          modalidad === 'PERMUTA'
+          esPatrulla
+            ? undefined
+            : modalidadEfectiva === 'PERMUTA'
             ? servicioPermutaSeleccionado?.slotTipo
             : srvDevolucion?.slotTipo,
         servicioDevolucionTipo:
-          modalidad === 'PERMUTA'
+          esPatrulla
+            ? undefined
+            : modalidadEfectiva === 'PERMUTA'
             ? servicioPermutaSeleccionado?.tipoCambio
             : srvDevolucion?.tipoCambio,
         firmaSolicitante: JSON.stringify(firmaDigital),
@@ -643,7 +736,8 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
 
       if (res.success) {
         setSolicitudEnviadaConExito({
-          modalidad,
+          modalidad: modalidadEfectiva,
+          tipoCambio: itemSeleccionado.tipoCambio,
           destinatarioNombre: maskNombreUsuario(destinatarioSeleccionado.nombre, {
             isAdmin,
             ownPersonaId: currentPersona.id,
@@ -652,7 +746,9 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
           destinatarioEmpleo: destinatarioSeleccionado.empleo,
           fecha: itemSeleccionado.label,
           fechaDevolucion:
-            modalidad === 'PERMUTA'
+            esPatrulla
+              ? undefined
+              : modalidadEfectiva === 'PERMUTA'
               ? servicioPermutaSeleccionado?.fecha
               : proponeDevolucion
               ? fechaDevolucionPropuesta
@@ -685,7 +781,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
               <p className="text-xs text-slate-300">
                 {solicitudEnviadaConExito
                   ? 'Procedimiento reglamentario y circuito de notificaciones activado'
-                  : 'Petición de cambio de Servicio o Imaginaria con firma electrónica y ratificación'}
+                  : 'Petición de cambio de Servicio, Imaginaria o Patrulla con firma electrónica y ratificación'}
               </p>
             </div>
           </div>
@@ -707,12 +803,18 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
               <h4 className="text-base font-black text-slate-900">
                 {solicitudEnviadaConExito.modalidad === 'PERMUTA'
                   ? '¡Solicitud de Permuta Enviada Correctamente!'
+                  : solicitudEnviadaConExito.tipoCambio === 'PATRULLA'
+                  ? '¡Solicitud de Cambio de Patrulla Enviada Correctamente!'
                   : '¡Solicitud de Cambio Enviada Correctamente!'}
               </h4>
               <p className="text-xs text-slate-500 max-w-sm mx-auto">
                 {solicitudEnviadaConExito.modalidad === 'PERMUTA' ? (
                   <>
                     Tu propuesta de permuta mutua para ceder el día <strong>{solicitudEnviadaConExito.fecha}</strong> y asumir el servicio del día <strong>{solicitudEnviadaConExito.fechaDevolucion}</strong> ha sido registrada con tu firma electrónica.
+                  </>
+                ) : solicitudEnviadaConExito.tipoCambio === 'PATRULLA' ? (
+                  <>
+                    Tu solicitud de cambio individual para la patrulla <strong>{solicitudEnviadaConExito.fecha}</strong> ha sido registrada con tu firma electrónica.
                   </>
                 ) : (
                   <>
@@ -774,37 +876,49 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
         ) : (
           <form onSubmit={handleSubmit} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
           {/* Selector de Modalidad: PERMUTA (Intercambio mutuo) vs CAMBIO INDIVIDUAL (Cesión) */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
-            <button
-              type="button"
-              onClick={() => {
-                setModalidad('PERMUTA');
-                setErrorMsg(null);
-              }}
-              className={`py-2 px-3 text-xs font-bold rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                modalidad === 'PERMUTA'
-                  ? 'bg-white text-blue-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ArrowRightLeft className="w-3.5 h-3.5" />
-              <span>Permuta (Intercambio)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setModalidad('CAMBIO_INDIVIDUAL');
-                setErrorMsg(null);
-              }}
-              className={`py-2 px-3 text-xs font-bold rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                modalidad === 'CAMBIO_INDIVIDUAL'
-                  ? 'bg-white text-blue-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <User className="w-3.5 h-3.5" />
-              <span>Cambio Individual</span>
-            </button>
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                disabled={esPatrullaSeleccionada}
+                onClick={() => {
+                  if (esPatrullaSeleccionada) return;
+                  setModalidad('PERMUTA');
+                  setErrorMsg(null);
+                }}
+                className={`py-2 px-3 text-xs font-bold rounded-lg transition flex items-center justify-center gap-1.5 ${
+                  esPatrullaSeleccionada
+                    ? 'text-slate-400 cursor-not-allowed opacity-60'
+                    : modalidad === 'PERMUTA'
+                    ? 'bg-white text-blue-700 shadow-xs cursor-pointer'
+                    : 'text-slate-600 hover:text-slate-900 cursor-pointer'
+                }`}
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <span>Permuta (Intercambio)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalidad('CAMBIO_INDIVIDUAL');
+                  setErrorMsg(null);
+                }}
+                className={`py-2 px-3 text-xs font-bold rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                  modalidad === 'CAMBIO_INDIVIDUAL' || esPatrullaSeleccionada
+                    ? 'bg-white text-blue-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <User className="w-3.5 h-3.5" />
+                <span>Cambio Individual</span>
+              </button>
+            </div>
+            {esPatrullaSeleccionada && (
+              <p className="text-[11px] text-blue-700 font-semibold px-1 flex items-center gap-1">
+                <Info className="w-3.5 h-3.5 shrink-0" />
+                <span>Las patrullas se tramitan exclusivamente como cambio individual (0h computables).</span>
+              </p>
+            )}
           </div>
 
           {errorMsg && (
@@ -816,15 +930,62 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
             </div>
           )}
 
-          {/* 1. Guardia o Imaginaria a cambiar */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1 flex items-center gap-1.5">
+          {/* 1. Guardia, Imaginaria o Patrulla a cambiar */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
               <Calendar className="w-4 h-4 text-slate-500" />
-              1. Tu Servicio o Imaginaria a {modalidad === 'PERMUTA' ? 'Permutar' : 'Ceder'}
+              1. Tu Servicio, Imaginaria o Patrulla a {modalidad === 'PERMUTA' && !esPatrullaSeleccionada ? 'Permutar' : 'Ceder'}
             </label>
-            {misServiciosFuturos.length === 0 ? (
+
+            {!isUS && (
+              <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-xl text-[11px] font-bold">
+                {(
+                  [
+                    { id: 'TODAS', label: `Todos (${misServiciosFuturos.length})` },
+                    { id: 'SERVICIO', label: `Guardias (${misServiciosFuturos.filter((i) => i.tipoCambio === 'SERVICIO').length})` },
+                    { id: 'IMAGINARIA', label: `Imag. (${misServiciosFuturos.filter((i) => i.tipoCambio === 'IMAGINARIA').length})` },
+                    { id: 'PATRULLA', label: `Patrullas (${misServiciosFuturos.filter((i) => i.tipoCambio === 'PATRULLA').length})` },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => {
+                      setCategoriaFiltro(cat.id);
+                      setErrorMsg(null);
+                      const candidatosCat =
+                        cat.id === 'TODAS'
+                          ? misServiciosFuturos
+                          : misServiciosFuturos.filter((i) => i.tipoCambio === cat.id);
+                      if (candidatosCat.length > 0) {
+                        setSelectedServicioKey(candidatosCat[0].key);
+                        if (cat.id === 'PATRULLA') {
+                          setModalidad('CAMBIO_INDIVIDUAL');
+                        }
+                      } else if (cat.id === 'PATRULLA') {
+                        setSelectedServicioKey('');
+                        setModalidad('CAMBIO_INDIVIDUAL');
+                      }
+                    }}
+                    className={`py-1.5 px-2 rounded-lg transition text-center truncate cursor-pointer ${
+                      categoriaFiltro === cat.id
+                        ? cat.id === 'PATRULLA'
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {serviciosFiltradosCategoria.length === 0 ? (
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-500 text-center">
-                No tienes servicios ni imaginarias futuras programadas en este ciclo.
+                {categoriaFiltro === 'PATRULLA'
+                  ? 'No tienes patrullas futuras pendientes asignadas en este ciclo (las patrullas corresponden exclusivamente a ROL 2).'
+                  : 'No tienes servicios, imaginarias ni patrullas futuras programadas en esta categoría.'}
               </div>
             ) : (
               <select
@@ -832,7 +993,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                 onChange={(e) => setSelectedServicioKey(e.target.value)}
                 className="w-full text-xs font-bold text-slate-900 bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 focus:ring-2 focus:ring-slate-900 focus:outline-hidden"
               >
-                {misServiciosFuturos.map((item) => (
+                {serviciosFiltradosCategoria.map((item) => (
                   <option key={item.key} value={item.key}>
                     [{item.tipoCambio}] {item.label} {item.horarioTexto ? `(${item.horarioTexto})` : ''}
                   </option>
@@ -841,98 +1002,20 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
             )}
           </div>
 
-          {/* MODO PERMUTA: Selección simultánea con evaluación atómica sobre resultado final */}
-          {modalidad === 'PERMUTA' ? (
+          {/* MODO PERMUTA: Selección simultánea con evaluación transparente */}
+          {modalidad === 'PERMUTA' && !esPatrullaSeleccionada ? (
             <>
-              {isUS ? (
-                /* Selector Transparente para la Unidad U.S. */
-                <SelectorTransparenteCandidatosUS
-                  modalidad="PERMUTA"
-                  resultado={resultadoTransparenciaPermutaUS}
-                  destinatarioSeleccionadoId={destinatarioId}
-                  onSelectDestinatario={setDestinatarioId}
-                  servicioPermutaKey={servicioPermutaKey}
-                  onSelectServicioPermutaKey={setServicioPermutaKey}
-                  isAdmin={isAdmin}
-                  currentPersonaId={currentPersona.id}
-                />
-              ) : (
-                /* Selector estándar para la Unidad de Guardia (U.G. 24h) */
-                <>
-                  {/* 2. Selección de Compañero para Permuta */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                        <User className="w-4 h-4 text-slate-500" />
-                        2. Compañero con el que Permutas ({currentPersona.empleo})
-                      </label>
-                      <span className="text-[11px] font-semibold text-slate-500">
-                        {candidatosPermuta.length} compañero(s) con guardias viables
-                      </span>
-                    </div>
-
-                    {candidatosPermuta.length === 0 ? (
-                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
-                        <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                        <div>
-                          <strong>No hay compañeros con servicios permutables para esta fecha:</strong>{' '}
-                          No se encuentran servicios de otros compañeros que, una vez intercambiados simultáneamente, permitan a ambos disfrutar del descanso reglamentario obligatorio (libre antes y libre después).
-                        </div>
-                      </div>
-                    ) : (
-                      <select
-                        value={destinatarioId}
-                        onChange={(e) => setDestinatarioId(e.target.value)}
-                        className="w-full text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 focus:ring-2 focus:ring-slate-900 focus:outline-hidden"
-                      >
-                        {candidatosPermuta.map((c) => (
-                          <option key={c.persona.id} value={c.persona.id}>
-                            {maskNombreUsuario(c.persona.nombre, {
-                              isAdmin,
-                              ownPersonaId: currentPersona.id,
-                              targetPersonaId: c.persona.id,
-                            })}{' '}
-                            ({c.persona.grupo || 'U.G.'}) — {c.serviciosViables.length} servicio(s) intercambiable(s)
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-
-                  {/* 3. Selección del Servicio del Compañero a Intercambiar */}
-                  {destinatarioSeleccionado && (
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1 flex items-center gap-1.5">
-                        <ArrowRightLeft className="w-4 h-4 text-blue-600" />
-                        3. Servicio de{' '}
-                        {maskNombreUsuario(destinatarioSeleccionado.nombre, {
-                          isAdmin,
-                          ownPersonaId: currentPersona.id,
-                          targetPersonaId: destinatarioSeleccionado.id,
-                        })}{' '}
-                        que asumirás tú
-                      </label>
-                      {serviciosPermutaDisponibles.length === 0 ? (
-                        <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-500">
-                          Este compañero no tiene servicios viables para permutar con tu fecha.
-                        </div>
-                      ) : (
-                        <select
-                          value={servicioPermutaKey}
-                          onChange={(e) => setServicioPermutaKey(e.target.value)}
-                          className="w-full text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 focus:ring-2 focus:ring-slate-900 focus:outline-hidden"
-                        >
-                          {serviciosPermutaDisponibles.map((s) => (
-                            <option key={`${s.servicioId}_${s.slotTipo}`} value={`${s.servicioId}_${s.slotTipo}`}>
-                              {s.label}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
+              <SelectorTransparenteCandidatosUS
+                unidad={isUS ? 'US' : 'UG'}
+                modalidad="PERMUTA"
+                resultado={resultadoTransparenciaPermuta}
+                destinatarioSeleccionadoId={destinatarioId}
+                onSelectDestinatario={setDestinatarioId}
+                servicioPermutaKey={servicioPermutaKey}
+                onSelectServicioPermutaKey={setServicioPermutaKey}
+                isAdmin={isAdmin}
+                currentPersonaId={currentPersona.id}
+              />
 
               {/* Visualización del Resultado Final del Intercambio Simultáneo */}
               {servicioPermutaSeleccionado && destinatarioSeleccionado && itemSeleccionado && (
@@ -972,59 +1055,17 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
               )}
             </>
           ) : (
-            /* MODO CAMBIO INDIVIDUAL: Cesión unilateral */
+            /* MODO CAMBIO INDIVIDUAL: Cesión unilateral (Servicios, Imaginarias o Patrullas) */
             <>
-              {isUS ? (
-                /* Selector Transparente para la Unidad U.S. */
-                <SelectorTransparenteCandidatosUS
-                  modalidad="CAMBIO_INDIVIDUAL"
-                  resultado={resultadoTransparenciaCambioUS}
-                  destinatarioSeleccionadoId={destinatarioId}
-                  onSelectDestinatario={setDestinatarioId}
-                  isAdmin={isAdmin}
-                  currentPersonaId={currentPersona.id}
-                />
-              ) : (
-                /* Selector estándar para la Unidad de Guardia (U.G. 24h) */
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                      <User className="w-4 h-4 text-slate-500" />
-                      2. Compañero Destinatario ({currentPersona.empleo})
-                    </label>
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      {candidatosCompatibles.length} compatible(s)
-                    </span>
-                  </div>
-
-                  {candidatosCompatibles.length === 0 ? (
-                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
-                      <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                      <div>
-                        <strong>Sin candidatos compatibles disponibles:</strong>{' '}
-                        Todos los compañeros de tu rol operativo tienen servicio asignado en esa fecha o en días adyacentes.
-                      </div>
-                    </div>
-                  ) : (
-                    <select
-                      value={destinatarioId}
-                      onChange={(e) => setDestinatarioId(e.target.value)}
-                      className="w-full text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 focus:ring-2 focus:ring-slate-900 focus:outline-hidden"
-                    >
-                      {candidatosCompatibles.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {maskNombreUsuario(p.nombre, {
-                            isAdmin,
-                            ownPersonaId: currentPersona.id,
-                            targetPersonaId: p.id,
-                          })}{' '}
-                          ({p.grupo || 'U.G.'}) — Compatible
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-              )}
+              <SelectorTransparenteCandidatosUS
+                unidad={esPatrullaSeleccionada ? 'PATRULLA' : isUS ? 'US' : 'UG'}
+                modalidad="CAMBIO_INDIVIDUAL"
+                resultado={resultadoTransparenciaCambio}
+                destinatarioSeleccionadoId={destinatarioId}
+                onSelectDestinatario={setDestinatarioId}
+                isAdmin={isAdmin}
+                currentPersonaId={currentPersona.id}
+              />
 
               {/* Indicador de Viabilidad Cambio Individual */}
               {validacionEnVivo && validacionEnVivo.valido && (
@@ -1032,32 +1073,35 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                   <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>
                     <strong>CAMBIO COMPATIBLE:</strong>{' '}
-                    {isUS
+                    {esPatrullaSeleccionada
+                      ? 'El compañero de ROL 2 cumple las condiciones reglamentarias para asumir la patrulla (0h computables).'
+                      : isUS
                       ? 'Cumple la normativa de la U.S. (sin solapamientos nocturno-diurno ni 24h continuas; descanso e imaginarias compatibles).'
                       : 'El compañero no tiene servicios en fechas adyacentes. Descanso reglamentario de 24h respetado.'}
                   </span>
                 </div>
               )}
 
-              {/* 3. Propuesta de Devolución Recíproca (Opcional) */}
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={proponeDevolucion}
-                    onChange={(e) => setProponeDevolucion(e.target.checked)}
-                    className="rounded text-blue-600 focus:ring-blue-500 w-4 h-4"
-                  />
-                  <span className="text-xs font-bold text-slate-800">
-                    Proponer devolver el servicio en una fecha concreta
-                  </span>
-                </label>
+              {/* Propuesta de Devolución Recíproca (Opcional, no aplica a Patrullas) */}
+              {!esPatrullaSeleccionada && (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={proponeDevolucion}
+                      onChange={(e) => setProponeDevolucion(e.target.checked)}
+                      className="rounded text-blue-600 focus:ring-blue-500 w-4 h-4"
+                    />
+                    <span className="text-xs font-bold text-slate-800">
+                      Proponer devolver el servicio en una fecha concreta
+                    </span>
+                  </label>
 
-                {proponeDevolucion && (
-                  <div className="pt-2">
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Fecha propuesta para cubrir al compañero:
-                    </label>
+                  {proponeDevolucion && (
+                    <div className="pt-2">
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Fecha propuesta para cubrir al compañero:
+                      </label>
                     {serviciosDestinatarioFuturos.length > 0 ? (
                       <select
                         value={fechaDevolucionPropuesta}
@@ -1080,27 +1124,14 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                         className="w-full text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg p-2"
                       />
                     )}
-                  </div>
-                )}
-              </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
 
-          {/* 4. Motivo */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-              4. Motivo {modalidad === 'PERMUTA' ? 'de la Permuta' : 'del Cambio'}
-            </label>
-            <textarea
-              rows={2}
-              placeholder="Asuntos propios, permuta acordada, conciliación personal/familiar, etc."
-              value={motivo}
-              onChange={(e) => setMotivo(e.target.value)}
-              className="w-full text-xs text-slate-900 bg-white border border-slate-300 rounded-xl px-3.5 py-2 focus:ring-2 focus:ring-slate-900 focus:outline-hidden"
-            />
-          </div>
-
-          {/* 5. Firma Electrónica Reglamentaria */}
+          {/* Firma Electrónica Reglamentaria */}
           <div className="p-3.5 bg-blue-50/70 border border-blue-200 rounded-xl space-y-2">
             <div className="text-xs font-bold text-blue-950 flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-blue-700" />
@@ -1136,9 +1167,11 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
               disabled={
                 !itemSeleccionado ||
                 !destinatarioSeleccionado ||
-                (modalidad === 'PERMUTA'
-                  ? candidatosPermuta.length === 0 || !servicioPermutaSeleccionado
-                  : candidatosCompatibles.length === 0) ||
+                (esPatrullaSeleccionada
+                  ? resultadoTransparenciaPatrulla.compatibles.length === 0
+                  : modalidad === 'PERMUTA'
+                  ? resultadoTransparenciaPermuta.compatibles.length === 0 || !servicioPermutaSeleccionado
+                  : resultadoTransparenciaCambio.compatibles.length === 0) ||
                 (validacionEnVivo !== null && !validacionEnVivo.valido) ||
                 !firmaAceptada ||
                 enviando
@@ -1148,7 +1181,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
               <Send className="w-3.5 h-3.5" />
               {enviando
                 ? 'Procesando...'
-                : modalidad === 'PERMUTA'
+                : modalidad === 'PERMUTA' && !esPatrullaSeleccionada
                 ? 'Firmar y Solicitar Permuta'
                 : 'Firmar y Enviar Solicitud'}
             </button>

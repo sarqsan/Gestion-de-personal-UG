@@ -142,7 +142,7 @@ export const DocumentosCambioSection: React.FC<DocumentosCambioSectionProps> = (
       nombreB.includes(q) ||
       doc.fechaServicioA.includes(q) ||
       (doc.fechaServicioB && doc.fechaServicioB.includes(q)) ||
-      doc.motivo.toLowerCase().includes(q)
+      (doc.motivo || '').toLowerCase().includes(q)
     );
   });
 
@@ -270,7 +270,11 @@ export const DocumentosCambioSection: React.FC<DocumentosCambioSectionProps> = (
                 <div className="flex items-center gap-2">
                   <ArrowRightLeft className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <h4 className="text-sm font-black text-slate-900 dark:text-white">
-                    Permuta / Cambio de Guardia
+                    {doc.tipoCambio === 'PATRULLA'
+                      ? `Cambio Individual de Patrulla U.G.${doc.patrullaNumero ? ` (#${String(doc.patrullaNumero).padStart(3, '0')})` : ''}`
+                      : doc.tipoCambio === 'IMAGINARIA'
+                      ? 'Cambio / Permuta de Imaginaria'
+                      : 'Permuta / Cambio de Guardia'}
                   </h4>
                 </div>
 
@@ -310,7 +314,7 @@ export const DocumentosCambioSection: React.FC<DocumentosCambioSectionProps> = (
                     </div>
                   </div>
 
-                  {doc.motivo && (
+                  {doc.motivo && doc.motivo.trim() !== '' && (
                     <div className="pt-2 border-t border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 italic truncate">
                       "{doc.motivo}"
                     </div>

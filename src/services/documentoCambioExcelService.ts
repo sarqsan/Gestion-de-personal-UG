@@ -392,6 +392,13 @@ export const generarDocumentoCambioExcelData = async (
   documento?: DocumentoCambioFirmado;
 }> => {
   try {
+    const mesInfo = getMesInfoFromFecha(documento.fechaServicioA);
+
+    let personas = opciones?.personasProp;
+    if (!personas || personas.length === 0) {
+      personas = await getPersonas();
+    }
+
     // 1. Cargar datos vigentes del cuadrante, servicios y personal
     let cuadrante = opciones?.cuadranteProp;
     if (!cuadrante && documento.cuadranteId) {
@@ -402,17 +409,31 @@ export const generarDocumentoCambioExcelData = async (
       cuadrante = todos.find((c) => c.estado === 'CONFIRMADO') || todos[0];
     }
     if (!cuadrante) {
-      throw new Error('No se encontró el cuadrante asociado a este documento.');
+      if (documento.tipoCambio === 'PATRULLA') {
+        cuadrante = {
+          id: documento.cuadranteId || 'ug-patrullas',
+          cicloId: documento.fechaServicioA.substring(0, 7),
+          nombre: `Patrullas U.G. (${mesInfo.nombre})`,
+          tipoServicio: 'GUARDIA',
+          estado: 'CONFIRMADO',
+          fechaInicio: documento.fechaServicioA,
+          fechaFin: documento.fechaServicioA,
+          totalDias: mesInfo.dias,
+          totalPersonas: personas.length,
+          totalRol1: 0,
+          totalRol2: personas.filter((p) => p.empleo === 'ROL 2').length,
+          creadoPorUid: documento.autorizacionAdmin?.adminUid || 'admin',
+          metricasEquilibrio: {} as any,
+          fechaCreacion: documento.fechaEmision,
+        };
+      } else {
+        throw new Error('No se encontró el cuadrante asociado a este documento.');
+      }
     }
 
     let servicios = opciones?.serviciosProp;
     if (!servicios || servicios.length === 0) {
-      servicios = await getServiciosByCuadranteId(cuadrante.id);
-    }
-
-    let personas = opciones?.personasProp;
-    if (!personas || personas.length === 0) {
-      personas = await getPersonas();
+      servicios = cuadrante.id === 'ug-patrullas' ? [] : await getServiciosByCuadranteId(cuadrante.id);
     }
 
     const isUS =
@@ -438,9 +459,6 @@ export const generarDocumentoCambioExcelData = async (
       ...maskOptions,
       targetPersonaId: documento.personaB.id,
     });
-
-    // Identificar el mes afectado principal a partir de fechaServicioA
-    const mesInfo = getMesInfoFromFecha(documento.fechaServicioA);
 
     // 2. Crear el libro de Excel (ExcelJS)
     const workbook = new ExcelJS.Workbook();
@@ -521,9 +539,16 @@ export const generarDocumentoCambioExcelData = async (
     sec1.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
     wsCambio.getRow(6).height = 20;
 
+    const tipoModificacionTexto =
+      documento.tipoCambio === 'PATRULLA'
+        ? 'Cambio Individual de Patrulla U.G.'
+        : documento.tipoCambio === 'IMAGINARIA'
+        ? 'Cambio de Imaginaria'
+        : 'Permuta de Guardia 24 Horas';
+
     const datosGenerales = [
       { campo: 'Número / Ref. Expediente', val1: documento.id, val2: `CSV: ${documento.codigoVerificacion}` },
-      { campo: 'Tipo de Modificación', val1: documento.tipoCambio === 'IMAGINARIA' ? 'Cambio de Imaginaria' : 'Permuta de Guardia 24 Horas', val2: `Ciclo: ${cuadrante.nombre}` },
+      { campo: 'Tipo de Modificación', val1: tipoModificacionTexto, val2: `Ciclo: ${cuadrante.nombre}` },
       { campo: 'Fecha y Hora Solicitud', val1: formatearFechaHoraEspanol(documento.personaA.fechaFirma), val2: `Emitido por: ${nombrePersonaA}` },
       { campo: 'Fecha y Hora Autorización', val1: formatearFechaHoraEspanol(documento.autorizacionAdmin.fechaAutorizacion), val2: `Autorizado por: ${documento.autorizacionAdmin.adminNombre}` },
       { campo: 'Estado Administrativo', val1: 'AUTORIZADO', val2: 'Ratificado en Cuadrante Mensual' },
@@ -603,6 +628,11 @@ export const generarDocumentoCambioExcelData = async (
     cObsH.alignment = { vertical: 'middle', horizontal: 'center' };
     currRow++;
 
+    const esPatrullaDoc = documento.tipoCambio === 'PATRULLA';
+    const patrullaEtiqueta = documento.patrullaNumero
+      ? `Patrulla #${String(documento.patrullaNumero).padStart(3, '0')}${documento.patrullaHora ? ` (${documento.patrullaHora})` : ''}`
+      : 'Patrulla U.G.';
+
     const filasInterv = [
       {
         concepto: 'Apellidos y Nombre',
@@ -618,22 +648,46 @@ export const generarDocumentoCambioExcelData = async (
       },
       {
         concepto: 'Servicio Principal Afectado',
-        sol: `${formatearFechaEspanol(documento.fechaServicioA)} (09:00 a 09:00)`,
-        dest: `Realiza la guardia del ${formatearFechaEspanol(documento.fechaServicioA)}`,
-        obs: documento.tipoCambio === 'IMAGINARIA' ? 'Imaginaria de 24 horas' : 'Guardia presencial 24h',
+        sol: esPatrullaDoc
+          ? `${formatearFechaEspanol(documento.fechaServicioA)} — ${patrullaEtiqueta}`
+          : `${formatearFechaEspanol(documento.fechaServicioA)} (09:00 a 09:00)`,
+        dest: esPatrullaDoc
+          ? `Realiza ${patrullaEtiqueta} el ${formatearFechaEspanol(documento.fechaServicioA)}`
+          : `Realiza la guardia del ${formatearFechaEspanol(documento.fechaServicioA)}`,
+        obs: esPatrullaDoc
+          ? 'Patrulla U.G. (0h computables)'
+          : documento.tipoCambio === 'IMAGINARIA'
+          ? 'Imaginaria de 24 horas'
+          : 'Guardia presencial 24h',
       },
       {
         concepto: 'Compensación / Devolución',
-        sol: documento.fechaServicioB ? `Asume servicio el ${formatearFechaEspanol(documento.fechaServicioB)}` : 'Sin devolución fijada en solicitud',
-        dest: documento.fechaServicioB ? `Cede servicio el ${formatearFechaEspanol(documento.fechaServicioB)}` : 'Conformidad sin contrapartida fijada',
-        obs: documento.fechaServicioB ? 'Compensación cruzada' : 'Cesión simple autorizada',
+        sol: esPatrullaDoc
+          ? 'Cambio individual sin devolución'
+          : documento.fechaServicioB
+          ? `Asume servicio el ${formatearFechaEspanol(documento.fechaServicioB)}`
+          : 'Sin devolución fijada en solicitud',
+        dest: esPatrullaDoc
+          ? 'Asume la patrulla individualmente'
+          : documento.fechaServicioB
+          ? `Cede servicio el ${formatearFechaEspanol(documento.fechaServicioB)}`
+          : 'Conformidad sin contrapartida fijada',
+        obs: esPatrullaDoc
+          ? 'Cambio individual de patrulla'
+          : documento.fechaServicioB
+          ? 'Compensación cruzada'
+          : 'Cesión simple autorizada',
       },
-      {
-        concepto: 'Motivo Declarado',
-        sol: documento.motivo || 'Acuerdo de servicio entre partes',
-        dest: 'Conforme con el acuerdo',
-        obs: 'Declaración de los interesados',
-      },
+      ...(documento.motivo && documento.motivo.trim() !== ''
+        ? [
+            {
+              concepto: 'Motivo Declarado',
+              sol: documento.motivo.trim(),
+              dest: 'Conforme con el acuerdo',
+              obs: 'Declaración de los interesados',
+            },
+          ]
+        : []),
     ];
 
     filasInterv.forEach((f) => {
@@ -685,8 +739,16 @@ export const generarDocumentoCambioExcelData = async (
     // Cuadro explicativo
     wsCambio.mergeCells(`B${currRow}:E${currRow + 3}`);
     const cellExplicacion = wsCambio.getCell(`B${currRow}`);
-    const explicacionTexto = 
-`• SITUACIÓN ANTERIOR:
+    const explicacionTexto = esPatrullaDoc
+      ? `• SITUACIÓN ANTERIOR:
+  ${nombrePersonaA} tenía asignada la ${patrullaEtiqueta} el día ${formatearFechaEspanol(documento.fechaServicioA)}.
+
+• MODIFICACIÓN AUTORIZADA:
+  La patrulla ha sido reasignada mediante cambio individual a ${nombrePersonaB} (0h computables, sin alterar servicios de guardia).
+
+• IMPACTO EN CUADRANTE:
+  El cuadrante mensual reflejado en la Hoja 2 de este archivo contiene la distribución completa resultante en vigor tras la aplicación de esta modificación.`
+      : `• SITUACIÓN ANTERIOR:
   ${nombrePersonaA} tenía asignado el servicio el día ${formatearFechaEspanol(documento.fechaServicioA)}.
 
 • MODIFICACIÓN AUTORIZADA:
@@ -1161,12 +1223,13 @@ export const generarDocumentoCambioExcelData = async (
           };
         } else if (patrullaPersona) {
           totalPatrullasMes++;
-          cellDia.value = 'P';
+          const esPatrullaModificada = esCeldaCambioPrincipal && documento.tipoCambio === 'PATRULLA';
+          cellDia.value = esPatrullaModificada ? 'P*' : 'P';
           cellDia.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
           cellDia.fill = {
             type: 'pattern',
             pattern: 'solid',
-            fgColor: { argb: 'FF0D9488' },
+            fgColor: { argb: esPatrullaModificada ? 'FF0F766E' : 'FF0D9488' },
           };
         } else {
           // L = LIBRE / DESCANSO
@@ -1185,7 +1248,7 @@ export const generarDocumentoCambioExcelData = async (
         }
 
         // Si es la celda modificada autorizada, resaltar sutilmente el fondo si estaba libre o cedido
-        if (esCeldaModificadaAutorizada && (estado === 'L' || estado === 'S_CEDIDO' || estado === 'I_CEDIDO')) {
+        if (esCeldaModificadaAutorizada && !patrullaPersona && (estado === 'L' || estado === 'S_CEDIDO' || estado === 'I_CEDIDO')) {
           cellDia.fill = {
             type: 'pattern',
             pattern: 'solid',

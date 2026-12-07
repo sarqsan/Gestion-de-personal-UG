@@ -378,7 +378,11 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                   {solicitud && getUnidadSolicitud(solicitud) === 'US' ? 'U.S. (12h) — Gestión y Autorización de Administración' : `${NOMBRE_GRUPO_UG} — Gestión y Autorización de Administración`}
                 </span>
                 <h3 className="text-sm sm:text-base font-black truncate">
-                  {solicitud && getUnidadSolicitud(solicitud) === 'US' ? 'Solicitud de Permuta / Cambio de Turno (U.S.)' : 'Solicitud de Cambio de Servicio (U.G.)'}
+                  {solicitud && getUnidadSolicitud(solicitud) === 'US'
+                    ? 'Solicitud de Permuta / Cambio de Turno (U.S.)'
+                    : solicitud?.tipoCambio === 'PATRULLA'
+                    ? 'Solicitud de Cambio Individual de Patrulla (U.G.)'
+                    : 'Solicitud de Cambio de Servicio (U.G.)'}
                 </h3>
               </div>
             </div>
@@ -538,13 +542,15 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                 {/* Detalle de Servicios Acordados */}
                 <div className="p-3.5 sm:p-4 bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900/60 rounded-2xl space-y-3">
                   <span className="text-[10px] font-black uppercase tracking-wider text-blue-900 dark:text-blue-300 block">
-                    Detalle de los Servicios Afectados por la Permuta
+                    {solicitud.tipoCambio === 'PATRULLA'
+                      ? 'Detalle de la Patrulla Afectada por el Cambio Individual'
+                      : 'Detalle de los Servicios Afectados'}
                   </span>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 text-xs">
                     <div className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-blue-100 dark:border-blue-900/40">
                       <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 block mb-1">
-                        SERVICIO DEL SOLICITANTE
+                        {solicitud.tipoCambio === 'PATRULLA' ? 'PATRULLA DEL SOLICITANTE' : 'SERVICIO DEL SOLICITANTE'}
                       </span>
                       <div className="font-black text-slate-900 dark:text-white text-sm flex items-center gap-1.5">
                         <Calendar className="w-3.5 h-3.5 text-blue-500" />
@@ -562,7 +568,11 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                       <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 block mb-1">
                         COMPENSACIÓN / DEVOLUCIÓN
                       </span>
-                      {solicitud.servicioDevolucionFecha ? (
+                      {solicitud.tipoCambio === 'PATRULLA' ? (
+                        <div className="py-2 text-slate-500 text-[11px] italic">
+                          Cambio individual de patrulla (0h computables, sin devolución).
+                        </div>
+                      ) : solicitud.servicioDevolucionFecha ? (
                         <>
                           <div className="font-black text-slate-900 dark:text-white text-sm flex items-center gap-1.5">
                             <Calendar className="w-3.5 h-3.5 text-indigo-500" />
@@ -599,7 +609,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                 {mostrarRechazoForm && (
                   <div className="p-4 bg-rose-50 dark:bg-rose-950/30 border border-rose-300 dark:border-rose-900 rounded-2xl space-y-3">
                     <h4 className="text-xs font-black text-rose-900 dark:text-rose-200 uppercase">
-                      Motivo de Denegación de la Permuta
+                      Motivo de Denegación de la Solicitud
                     </h4>
                     <textarea
                       value={motivoRechazo}

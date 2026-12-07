@@ -416,7 +416,8 @@ export type SlotServicioTipo =
   | 'diurno_2'
   | 'nocturno_1'
   | 'nocturno_2'
-  | 'imaginaria_us';
+  | 'imaginaria_us'
+  | 'patrulla_ug';
 
 export interface SolicitudCambio {
   id: string;
@@ -427,8 +428,12 @@ export interface SolicitudCambio {
   fechaServicio: string; // YYYY-MM-DD
   puesto: Empleo; // 'ROL 1' | 'ROL 2'
   slotTipo: SlotServicioTipo;
-  tipoCambio?: 'SERVICIO' | 'IMAGINARIA';
+  tipoCambio?: 'SERVICIO' | 'IMAGINARIA' | 'PATRULLA';
   modalidad?: 'CAMBIO_INDIVIDUAL' | 'PERMUTA';
+  patrullaId?: string;
+  patrullaNumero?: number;
+  patrullaHora?: string;
+  patrullaTipoJornada?: 'DÍA' | 'NOCHE';
 
   // Solicitante (usuario A)
   solicitantePersonaId: string;
@@ -491,12 +496,15 @@ export interface DocumentoCambioFirmado {
   id: string;
   solicitudId: string;
   codigoVerificacion: string;
-  tipoCambio: 'SERVICIO' | 'IMAGINARIA';
+  tipoCambio: 'SERVICIO' | 'IMAGINARIA' | 'PATRULLA';
   tipoServicio?: TipoServicio;
   cuadranteId: string;
   fechaEmision: string;
   fechaServicioA: string;
   slotTipoA: SlotServicioTipo;
+  patrullaId?: string;
+  patrullaNumero?: number;
+  patrullaHora?: string;
   personaA: {
     id: string;
     nombre: string;
