@@ -85,7 +85,7 @@ export const SolicitarAusenciaUSModal: FC<SolicitarAusenciaUSModalProps> = ({
   // Cargar balance de días de la persona
   useEffect(() => {
     const cargarBalance = async () => {
-      const todas = await getSolicitudesAusenciaUS();
+      const todas = await getSolicitudesAusenciaUS(false, persona.id);
       const bal = calcularBalanceDiasPersona(persona, todas);
       setBalance(bal);
     };

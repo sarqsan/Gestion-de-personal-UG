@@ -21,6 +21,7 @@ import {
   onSnapshot,
   query,
   orderBy,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
@@ -32,13 +33,13 @@ const AUSENCIAS_US_COLLECTION = 'ausencias_us';
 const AUSENCIAS_US_TTL_MS = 30 * 1000;
 
 let memoryAusenciasUS: SolicitudAusenciaUS[] = [];
-let lastAusenciasFetchTs = 0;
-let inflightAusenciasPromise: Promise<SolicitudAusenciaUS[]> | null = null;
+const lastAusenciasFetchTsByScope = new Map<string, number>();
+const inflightAusenciasPromises = new Map<string, Promise<SolicitudAusenciaUS[]>>();
 
 export const clearAusenciasUSCache = () => {
   memoryAusenciasUS = [];
-  lastAusenciasFetchTs = 0;
-  inflightAusenciasPromise = null;
+  lastAusenciasFetchTsByScope.clear();
+  inflightAusenciasPromises.clear();
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.removeItem(AUSENCIAS_US_STORAGE_KEY);
@@ -619,24 +620,35 @@ export const reconstruirAusenciasUSDesdeCuadrantes = async (): Promise<Solicitud
  * Obtiene todas las solicitudes de ausencia de la U.S.
  * Protegido contra purgas automáticas y con autorrecuperación desde cuadrantes y registros históricos.
  */
-export const getSolicitudesAusenciaUS = async (forceRefresh: boolean = false): Promise<SolicitudAusenciaUS[]> => {
+export const getSolicitudesAusenciaUS = async (
+  forceRefresh: boolean = false,
+  personaId?: string
+): Promise<SolicitudAusenciaUS[]> => {
+  const scopeKey = personaId || 'ALL';
+  const filterByPersona = (list: SolicitudAusenciaUS[]) =>
+    personaId ? list.filter((s) => s.personaId === personaId) : list;
+
+  const lastTs = lastAusenciasFetchTsByScope.get(scopeKey) || 0;
   if (
     !forceRefresh &&
     memoryAusenciasUS.length > 0 &&
-    Date.now() - lastAusenciasFetchTs < AUSENCIAS_US_TTL_MS
+    Date.now() - lastTs < AUSENCIAS_US_TTL_MS
   ) {
-    return memoryAusenciasUS;
+    return filterByPersona(memoryAusenciasUS);
   }
 
-  if (!forceRefresh && inflightAusenciasPromise) {
-    return inflightAusenciasPromise;
+  const existingInflight = inflightAusenciasPromises.get(scopeKey);
+  if (!forceRefresh && existingInflight) {
+    const res = await existingInflight;
+    return filterByPersona(res);
   }
 
-  const fetchAll = (async (): Promise<SolicitudAusenciaUS[]> => {
+  const fetchScope = (async (): Promise<SolicitudAusenciaUS[]> => {
     let firestoreItems: SolicitudAusenciaUS[] = [];
     try {
       const colRef = collection(db, AUSENCIAS_US_COLLECTION);
-      const snap = await getDocs(colRef);
+      const q = personaId ? query(colRef, where('personaId', '==', personaId)) : colRef;
+      const snap = await getDocs(q);
       snap.forEach((d) => {
         const it = d.data() as SolicitudAusenciaUS;
         if (
@@ -661,7 +673,7 @@ export const getSolicitudesAusenciaUS = async (forceRefresh: boolean = false): P
     );
 
     let baseRecuperadas: SolicitudAusenciaUS[] = [];
-    if (firestoreItems.length < 5 || cached.length < 5) {
+    if (!personaId && (firestoreItems.length < 5 || cached.length < 5)) {
       baseRecuperadas = await reconstruirAusenciasUSDesdeCuadrantes();
     }
 
@@ -673,16 +685,17 @@ export const getSolicitudesAusenciaUS = async (forceRefresh: boolean = false): P
     memoryAusenciasUS = Array.from(mergedMap.values()).sort((a, b) =>
       b.fechaInicio.localeCompare(a.fechaInicio)
     );
-    lastAusenciasFetchTs = Date.now();
+    lastAusenciasFetchTsByScope.set(scopeKey, Date.now());
     saveAusenciasCache();
     return memoryAusenciasUS;
   })();
 
-  inflightAusenciasPromise = fetchAll;
+  inflightAusenciasPromises.set(scopeKey, fetchScope);
   try {
-    return await fetchAll;
+    const res = await fetchScope;
+    return filterByPersona(res);
   } finally {
-    inflightAusenciasPromise = null;
+    inflightAusenciasPromises.delete(scopeKey);
   }
 };
 
@@ -1236,20 +1249,21 @@ export const eliminarSolicitudAusenciaUS = async (params: {
  * Suscripción en tiempo real a las solicitudes de ausencia U.S.
  */
 export const subscribeSolicitudesAusenciaUS = (
-  callback: (solicitudes: SolicitudAusenciaUS[]) => void
+  callback: (solicitudes: SolicitudAusenciaUS[]) => void,
+  personaId?: string
 ): (() => void) => {
+  const filterByPersona = (list: SolicitudAusenciaUS[]) =>
+    personaId ? list.filter((s) => s.personaId === personaId) : list;
+
   try {
     const colRef = collection(db, AUSENCIAS_US_COLLECTION);
-    const q = query(colRef, orderBy('fechaSolicitud', 'desc'));
+    const q = personaId
+      ? query(colRef, where('personaId', '==', personaId))
+      : query(colRef, orderBy('fechaSolicitud', 'desc'));
 
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
-        const firestoreItems: SolicitudAusenciaUS[] = [];
-        snapshot.forEach((docSnap) => {
-          firestoreItems.push(docSnap.data() as SolicitudAusenciaUS);
-        });
-
         const validFirestoreItems: SolicitudAusenciaUS[] = [];
         snapshot.forEach((docSnap) => {
           const it = docSnap.data() as SolicitudAusenciaUS;
@@ -1272,7 +1286,7 @@ export const subscribeSolicitudesAusenciaUS = (
         cached.forEach((s) => mergedMap.set(s.id, s));
         validFirestoreItems.forEach((s) => mergedMap.set(s.id, s));
 
-        if (mergedMap.size < 5) {
+        if (!personaId && mergedMap.size < 5) {
           reconstruirAusenciasUSDesdeCuadrantes()
             .then((recuperadas) => {
               recuperadas.forEach((s) => mergedMap.set(s.id, s));
@@ -1280,35 +1294,35 @@ export const subscribeSolicitudesAusenciaUS = (
                 b.fechaInicio.localeCompare(a.fechaInicio)
               );
               saveAusenciasCache();
-              callback([...memoryAusenciasUS]);
+              callback(filterByPersona([...memoryAusenciasUS]));
             })
             .catch(() => {
               memoryAusenciasUS = Array.from(mergedMap.values()).sort((a, b) =>
                 b.fechaInicio.localeCompare(a.fechaInicio)
               );
-              callback([...memoryAusenciasUS]);
+              callback(filterByPersona([...memoryAusenciasUS]));
             });
         } else {
           memoryAusenciasUS = Array.from(mergedMap.values()).sort((a, b) =>
             b.fechaInicio.localeCompare(a.fechaInicio)
           );
           saveAusenciasCache();
-          callback([...memoryAusenciasUS]);
+          callback(filterByPersona([...memoryAusenciasUS]));
         }
       },
       (error) => {
         console.warn('onSnapshot ausencias_us error, usando caché local:', error);
         loadAusenciasCache();
-        callback([...memoryAusenciasUS]);
+        callback(filterByPersona([...memoryAusenciasUS]));
       }
     );
 
     // Llamada inicial con la memoria actual mientras conecta el snapshot
     loadAusenciasCache();
-    callback([...memoryAusenciasUS]);
+    callback(filterByPersona([...memoryAusenciasUS]));
 
     const handleCustomUpdate = () => {
-      callback([...memoryAusenciasUS]);
+      callback(filterByPersona([...memoryAusenciasUS]));
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('ausencias_us_updated', handleCustomUpdate);
@@ -1322,7 +1336,7 @@ export const subscribeSolicitudesAusenciaUS = (
     };
   } catch (err) {
     console.warn('Error iniciando suscripción ausencias_us:', err);
-    callback([...memoryAusenciasUS]);
+    callback(filterByPersona([...memoryAusenciasUS]));
     return () => {};
   }
 };

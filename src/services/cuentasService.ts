@@ -753,6 +753,19 @@ export const crearCuenta = async (
 
   const cleanEmail = datos.email.toLowerCase().trim();
   const cleanUsername = datos.username ? datos.username.trim().toLowerCase() : undefined;
+  let resolvedTipoServicio: TipoServicio = datos.tipoServicio || 'GUARDIA';
+  if (!datos.tipoServicio && datos.personaId) {
+    try {
+      const pSnap = await getDoc(doc(db, 'personas', datos.personaId));
+      if (pSnap.exists()) {
+        const pData = pSnap.data() as any;
+        resolvedTipoServicio =
+          pData?.tipoServicio || (pData?.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA');
+      }
+    } catch {
+      // Fallback to GUARDIA if persona lookup fails
+    }
+  }
   const requiresChange =
     datos.rol === 'ADMIN'
       ? false
@@ -768,7 +781,7 @@ export const crearCuenta = async (
     email: cleanEmail,
     nombre: datos.nombre.trim(),
     rol: datos.rol,
-    tipoServicio: datos.tipoServicio || 'GUARDIA',
+    tipoServicio: resolvedTipoServicio,
     requiereCambioCredenciales: requiresChange,
     passwordHash: pHash,
     passwordSalt: pSalt,
@@ -857,6 +870,21 @@ export const modificarCuenta = async (
     }
   }
 
+  let resolvedTipoServicio: TipoServicio =
+    datos.tipoServicio || anterior.tipoServicio || 'GUARDIA';
+  if (!datos.tipoServicio && datos.personaId) {
+    try {
+      const pSnap = await getDoc(doc(db, 'personas', datos.personaId));
+      if (pSnap.exists()) {
+        const pData = pSnap.data() as any;
+        resolvedTipoServicio =
+          pData?.tipoServicio || (pData?.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA');
+      }
+    } catch {
+      // Keep existing tipoServicio fallback
+    }
+  }
+
   const cuentaActualizada: Cuenta = {
     ...anterior,
     nombre: cleanNombre,
@@ -869,7 +897,7 @@ export const modificarCuenta = async (
     rol: datos.rol,
     personaId: datos.personaId || null,
     activo: datos.activo !== undefined ? datos.activo : anterior.activo,
-    tipoServicio: datos.tipoServicio || anterior.tipoServicio || 'GUARDIA',
+    tipoServicio: resolvedTipoServicio,
   };
   delete (cuentaActualizada as any).password;
 

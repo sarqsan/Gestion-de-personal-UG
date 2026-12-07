@@ -124,7 +124,11 @@ export const UserPortalPage: React.FC = () => {
   const [solicitudesAusenciaUS, setSolicitudesAusenciaUS] = useState<SolicitudAusenciaUS[]>([]);
   const [isNotificacionesOpen, setIsNotificacionesOpen] = useState(false);
 
-  const userTipoServicio: TipoServicio = currentPersona?.tipoServicio || (currentPersona?.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA');
+  const userTipoServicio: TipoServicio =
+    currentPersona?.tipoServicio ||
+    (currentPersona?.grupo === 'US_SEGURIDAD'
+      ? 'US'
+      : currentCuenta?.tipoServicio || 'GUARDIA');
 
   const personasResueltas = useMemo(() => {
     const map = new Map<string, Persona>();
@@ -232,11 +236,13 @@ export const UserPortalPage: React.FC = () => {
         srvMap[c.id] = srvs;
         todosServicios = todosServicios.concat(srvs);
 
-        try {
-          const incs = await getIncidenciasAusencia(c.id);
-          todasIncidencias = todasIncidencias.concat(incs);
-        } catch (e) {
-          // Ignorar si no hay incidencias
+        if (userTipoServicio !== 'US') {
+          try {
+            const incs = await getIncidenciasAusencia(c.id);
+            todasIncidencias = todasIncidencias.concat(incs);
+          } catch (e) {
+            // Ignorar si no hay incidencias
+          }
         }
       }
 
@@ -247,11 +253,11 @@ export const UserPortalPage: React.FC = () => {
       setIncidencias(todasIncidencias);
 
       // Solicitudes de cambio del grupo activo del usuario
-      const sols = await getSolicitudesCambio(undefined, userTipoServicio);
+      const sols = await getSolicitudesCambio(undefined, userTipoServicio, false, currentPersona?.id);
       setSolicitudes(sols);
 
       if (userTipoServicio === 'US') {
-        const ausUS = await getSolicitudesAusenciaUS();
+        const ausUS = await getSolicitudesAusenciaUS(false, currentPersona?.id);
         setSolicitudesAusenciaUS(ausUS);
       }
 
@@ -284,7 +290,8 @@ export const UserPortalPage: React.FC = () => {
         setSolicitudes(sols);
       },
       undefined,
-      userTipoServicio
+      userTipoServicio,
+      currentPersona?.id
     );
 
     const unsubscribeNotificaciones = subscribeNotificaciones(
@@ -296,9 +303,12 @@ export const UserPortalPage: React.FC = () => {
       false
     );
 
-    const unsubscribeAusenciasUS = subscribeAusenciasUS((aus) => {
-      setSolicitudesAusenciaUS(aus);
-    });
+    const unsubscribeAusenciasUS =
+      userTipoServicio === 'US'
+        ? subscribeAusenciasUS((aus) => {
+            setSolicitudesAusenciaUS(aus);
+          }, currentPersona?.id)
+        : () => {};
 
     const handleUpdate = async () => {
       if (currentPersona?.id || currentCuenta?.uid) {
@@ -915,6 +925,15 @@ export const UserPortalPage: React.FC = () => {
 
         {/* Banner no intrusivo para activar Notificaciones Push en móvil/web */}
         <PushNotificationPrompt uid={currentCuenta?.uid} />
+
+        {currentCuenta && !currentPersona && (
+          <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>
+              <strong>Cuenta sin ficha de personal vinculada:</strong> esta cuenta de acceso (<code>{currentCuenta.email}</code>) no tiene ningún miembro asignado en <em>Cuentas y Permisos de Acceso</em>, por lo que no puede mostrar servicios ni imaginarias. Vincúlala desde el panel de Administración.
+            </span>
+          </div>
+        )}
 
         {/* ALERTA URGENTE DE COBERTURA: Si el usuario es imaginaria de una incidencia */}
         {alertasCoberturaPendientes.length > 0 && (

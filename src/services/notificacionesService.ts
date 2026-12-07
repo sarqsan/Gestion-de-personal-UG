@@ -5,6 +5,7 @@ import {
   setDoc,
   query,
   orderBy,
+  where,
   arrayUnion,
   writeBatch,
   onSnapshot,
@@ -176,26 +177,58 @@ export const getNotificaciones = async (
       inflightNotifPromise = (async () => {
         try {
           const colRef = collection(db, NOTIFICACIONES_COLLECTION);
-          const q = query(colRef, orderBy('fechaCreacion', 'desc'));
-          const snapshot = await getDocs(q);
+          const firestoreNotifs: Notificacion[] = [];
 
-          if (snapshot.empty) {
-            if (memoryNotificacionesCache.length === 0) {
-              for (const initNotif of INITIAL_NOTIFICATIONS) {
-                try {
-                  await setDoc(doc(db, NOTIFICACIONES_COLLECTION, initNotif.id), initNotif);
-                } catch {
-                  // Ignore
+          if (isAdmin) {
+            const q = query(colRef, orderBy('fechaCreacion', 'desc'));
+            const snapshot = await getDocs(q);
+
+            if (snapshot.empty) {
+              if (memoryNotificacionesCache.length === 0) {
+                for (const initNotif of INITIAL_NOTIFICATIONS) {
+                  try {
+                    await setDoc(doc(db, NOTIFICACIONES_COLLECTION, initNotif.id), initNotif);
+                  } catch {
+                    // Ignore
+                  }
                 }
               }
+            } else {
+              snapshot.forEach((docSnap) => {
+                const item = docSnap.data() as Notificacion;
+                firestoreNotifs.push(item);
+              });
             }
           } else {
-            const firestoreNotifs: Notificacion[] = [];
-            snapshot.forEach((docSnap) => {
-              const item = docSnap.data() as Notificacion;
-              firestoreNotifs.push(item);
-            });
+            const queriesToRun: Promise<any>[] = [];
+            if (personaId) {
+              queriesToRun.push(getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId))));
+            }
+            if (uid) {
+              queriesToRun.push(getDocs(query(colRef, where('destinatarioUid', '==', uid))));
+            }
+            if (queriesToRun.length > 0) {
+              const results = await Promise.allSettled(queriesToRun);
+              const byId = new Map<string, Notificacion>();
+              let anySuccess = false;
+              let lastErr: any = null;
+              results.forEach((res) => {
+                if (res.status === 'fulfilled') {
+                  anySuccess = true;
+                  res.value.forEach((docSnap: any) => {
+                    const item = docSnap.data() as Notificacion;
+                    if (item?.id) byId.set(item.id, item);
+                  });
+                } else {
+                  lastErr = res.reason;
+                }
+              });
+              if (!anySuccess && lastErr) throw lastErr;
+              firestoreNotifs.push(...byId.values());
+            }
+          }
 
+          if (firestoreNotifs.length > 0) {
             const mergedMap = new Map<string, Notificacion>();
             memoryNotificacionesCache.forEach((n) => {
               if (n && n.id) mergedMap.set(n.id, n);
@@ -301,99 +334,111 @@ export const subscribeNotificaciones = (
   uid?: string | null,
   isAdmin: boolean = false
 ): (() => void) => {
+  const processAndEmit = (firestoreNotifs: Notificacion[]) => {
+    const mergedMap = new Map<string, Notificacion>();
+    memoryNotificacionesCache.forEach((n) => {
+      if (n && n.id) mergedMap.set(n.id, n);
+    });
+    firestoreNotifs.forEach((n) => {
+      if (n && n.id) {
+        const localItem = mergedMap.get(n.id);
+        const combinedLeidoPor = Array.from(
+          new Set([...(localItem?.leidoPor || []), ...(n.leidoPor || [])])
+        );
+        const estaLeidaLocal = !!localItem?.leida;
+        const estaLeidaRemoto = !!n.leida;
+        mergedMap.set(n.id, {
+          ...n,
+          leida: estaLeidaLocal || estaLeidaRemoto,
+          leidoPor: combinedLeidoPor,
+          fechaLeida: localItem?.fechaLeida || n.fechaLeida,
+        });
+      }
+    });
+
+    memoryNotificacionesCache = Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(b.fechaCreacion || 0).getTime() - new Date(a.fechaCreacion || 0).getTime()
+    );
+    saveNotifStorage(false);
+
+    const userKeys: string[] = [];
+    if (uid) userKeys.push(uid);
+    if (personaId) {
+      userKeys.push(personaId);
+      userKeys.push(`user-${personaId}`);
+    }
+    if (isAdmin) {
+      userKeys.push('ADMIN_GLOBAL');
+      if (uid) userKeys.push(`admin-${uid}`);
+    }
+
+    const resultado = memoryNotificacionesCache
+      .filter((item) => {
+        if (personaId && item.destinatarioPersonaId === personaId) return true;
+        if (uid && item.destinatarioUid === uid) return true;
+        if (item.esParaTodos) return true;
+
+        if (isAdmin) {
+          if (item.esParaAdmin) return true;
+          if (!item.destinatarioPersonaId && !item.destinatarioUid) return true;
+          return false;
+        }
+
+        return false;
+      })
+      .map((item) => {
+        const leidoPorArr = Array.isArray(item.leidoPor) ? item.leidoPor : [];
+        const leidaPorEsteUsuario = userKeys.some((k) => leidoPorArr.includes(k));
+        const esDirigidaAUsuario =
+          (personaId && item.destinatarioPersonaId === personaId) ||
+          (uid && item.destinatarioUid === uid);
+        const estaLeida = leidaPorEsteUsuario || (esDirigidaAUsuario && item.leida && leidoPorArr.length > 0);
+
+        return {
+          ...item,
+          leida: !!estaLeida,
+        };
+      })
+      .sort((a, b) => new Date(b.fechaCreacion).getTime() - new Date(a.fechaCreacion).getTime());
+
+    callback(resultado);
+  };
+
   try {
     const colRef = collection(db, NOTIFICACIONES_COLLECTION);
-    const q = query(colRef, orderBy('fechaCreacion', 'desc'));
+    const unsubs: Array<() => void> = [];
 
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const firestoreNotifs: Notificacion[] = [];
-        snapshot.forEach((docSnap) => {
-          firestoreNotifs.push(docSnap.data() as Notificacion);
-        });
-
-        const mergedMap = new Map<string, Notificacion>();
-        memoryNotificacionesCache.forEach((n) => {
-          if (n && n.id) mergedMap.set(n.id, n);
-        });
-        firestoreNotifs.forEach((n) => {
-          if (n && n.id) {
-            const localItem = mergedMap.get(n.id);
-            const combinedLeidoPor = Array.from(
-              new Set([...(localItem?.leidoPor || []), ...(n.leidoPor || [])])
-            );
-            const estaLeidaLocal = !!localItem?.leida;
-            const estaLeidaRemoto = !!n.leida;
-            mergedMap.set(n.id, {
-              ...n,
-              leida: estaLeidaLocal || estaLeidaRemoto,
-              leidoPor: combinedLeidoPor,
-              fechaLeida: localItem?.fechaLeida || n.fechaLeida,
-            });
-          }
-        });
-
-        memoryNotificacionesCache = Array.from(mergedMap.values()).sort(
-          (a, b) => new Date(b.fechaCreacion || 0).getTime() - new Date(a.fechaCreacion || 0).getTime()
-        );
-        saveNotifStorage(false);
-
-        const userKeys: string[] = [];
-        if (uid) userKeys.push(uid);
-        if (personaId) {
-          userKeys.push(personaId);
-          userKeys.push(`user-${personaId}`);
+    const attach = (q: ReturnType<typeof query>) => {
+      const unsub = onSnapshot(
+        q,
+        (snapshot) => {
+          const firestoreNotifs: Notificacion[] = [];
+          snapshot.forEach((docSnap) => {
+            firestoreNotifs.push(docSnap.data() as Notificacion);
+          });
+          processAndEmit(firestoreNotifs);
+        },
+        (err) => {
+          console.warn('Listener de notificaciones en tiempo real diferido:', err.message || err);
         }
-        if (isAdmin) {
-          userKeys.push('ADMIN_GLOBAL');
-          if (uid) userKeys.push(`admin-${uid}`);
-        }
+      );
+      unsubs.push(unsub);
+    };
 
-        const resultado = memoryNotificacionesCache
-          .filter((item) => {
-            // 1. Notificaciones expresamente dirigidas a este usuario por su personaId o UID
-            if (personaId && item.destinatarioPersonaId === personaId) return true;
-            if (uid && item.destinatarioUid === uid) return true;
-
-            // 2. Notificaciones globales para toda la plantilla
-            if (item.esParaTodos) return true;
-
-            // 3. Si el usuario actual es Administrador:
-            if (isAdmin) {
-              // Recibe notificaciones dirigidas al rol de administración o que requieran gestión administrativa
-              if (item.esParaAdmin) return true;
-              // Si no tiene destinatario específico de persona ni UID, es un aviso global/sistema para el Administrador
-              if (!item.destinatarioPersonaId && !item.destinatarioUid) return true;
-              // NUNCA recibir notificaciones personales privadas dirigidas a otros usuarios
-              return false;
-            }
-
-            return false;
-          })
-          .map((item) => {
-            const leidoPorArr = Array.isArray(item.leidoPor) ? item.leidoPor : [];
-            const leidaPorEsteUsuario = userKeys.some((k) => leidoPorArr.includes(k));
-            const esDirigidaAUsuario =
-              (personaId && item.destinatarioPersonaId === personaId) ||
-              (uid && item.destinatarioUid === uid);
-            const estaLeida = leidaPorEsteUsuario || (esDirigidaAUsuario && item.leida && leidoPorArr.length > 0);
-
-            return {
-              ...item,
-              leida: !!estaLeida,
-            };
-          })
-          .sort((a, b) => new Date(b.fechaCreacion).getTime() - new Date(a.fechaCreacion).getTime());
-
-        callback(resultado);
-      },
-      (err) => {
-        console.warn('Listener de notificaciones en tiempo real diferido:', err.message || err);
+    if (isAdmin) {
+      attach(query(colRef, orderBy('fechaCreacion', 'desc')));
+    } else {
+      if (personaId) {
+        attach(query(colRef, where('destinatarioPersonaId', '==', personaId)));
       }
-    );
+      if (uid) {
+        attach(query(colRef, where('destinatarioUid', '==', uid)));
+      }
+    }
 
-    return unsubscribe;
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
   } catch (err: any) {
     console.warn('Error configurando listener de notificaciones:', err.message || err);
     return () => {};

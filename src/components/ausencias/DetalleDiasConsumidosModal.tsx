@@ -54,7 +54,7 @@ export const DetalleDiasConsumidosModal: React.FC<DetalleDiasConsumidosModalProp
 
   useEffect(() => {
     if (isOpen && !solicitudesProp) {
-      getSolicitudesAusenciaUS().then((list) => {
+      getSolicitudesAusenciaUS(false, persona.id).then((list) => {
         setInternalSolicitudes(list.filter((s) => s.personaId === persona.id));
       });
     }

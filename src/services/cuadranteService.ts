@@ -8,6 +8,7 @@ import {
   updateDoc,
   query,
   orderBy,
+  where,
 } from 'firebase/firestore';
 import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
 import {
@@ -49,16 +50,16 @@ const CUADRANTES_CACHE_TTL_MS = 45 * 1000;
 // Caché en memoria para modo Sandbox / offline y reducción de lecturas Firestore
 let memoryCuadrantesCache: CuadranteMaestro[] = [];
 let memoryServiciosCache: Map<string, ServicioDia[]> = new Map();
-let lastCuadrantesFetchTs = 0;
-let inflightCuadrantesPromise: Promise<CuadranteMaestro[]> | null = null;
+const lastCuadrantesFetchTsByScope = new Map<string, number>();
+const inflightCuadrantesPromises = new Map<string, Promise<CuadranteMaestro[]>>();
 const lastServiciosFetchTs = new Map<string, number>();
 const inflightServiciosPromises = new Map<string, Promise<ServicioDia[]>>();
 
 export const clearCuadrantesCache = () => {
   memoryCuadrantesCache = [];
   memoryServiciosCache.clear();
-  lastCuadrantesFetchTs = 0;
-  inflightCuadrantesPromise = null;
+  lastCuadrantesFetchTsByScope.clear();
+  inflightCuadrantesPromises.clear();
   lastServiciosFetchTs.clear();
   inflightServiciosPromises.clear();
   if (typeof window !== 'undefined' && window.localStorage) {
@@ -115,7 +116,10 @@ export const clearMemoryServiciosTest = () => {
 
 export const setMemoryCuadrantesTest = (cuadrantes: CuadranteMaestro[]) => {
   memoryCuadrantesCache = cuadrantes.map(normalizeCuadrante);
-  lastCuadrantesFetchTs = Date.now();
+  const now = Date.now();
+  lastCuadrantesFetchTsByScope.set('ALL', now);
+  lastCuadrantesFetchTsByScope.set('GUARDIA', now);
+  lastCuadrantesFetchTsByScope.set('US', now);
   saveLocalCache();
 };
 
@@ -191,37 +195,70 @@ export const getCuadrantes = async (options?: {
 }): Promise<CuadranteMaestro[]> => {
   loadLocalCache();
   const reqTipo = options?.tipoServicio || 'GUARDIA';
+  const scopeKey = options?.tipoServicio || 'ALL';
 
   const filterList = (list: CuadranteMaestro[]) =>
     list
       .filter((c) => !options?.tipoServicio || (c.tipoServicio || 'GUARDIA') === options.tipoServicio)
       .sort((a, b) => new Date(b.fechaCreacion || 0).getTime() - new Date(a.fechaCreacion || 0).getTime());
 
+  const lastScopeTs = lastCuadrantesFetchTsByScope.get(scopeKey) || 0;
+  const cachedForScope = filterList(memoryCuadrantesCache);
   if (
     !options?.forceRefresh &&
-    memoryCuadrantesCache.length > 0 &&
-    Date.now() - lastCuadrantesFetchTs < CUADRANTES_CACHE_TTL_MS
+    cachedForScope.length > 0 &&
+    Date.now() - lastScopeTs < CUADRANTES_CACHE_TTL_MS
   ) {
-    return filterList(memoryCuadrantesCache);
+    return cachedForScope;
   }
 
-  if (inflightCuadrantesPromise && !options?.forceRefresh) {
-    const all = await inflightCuadrantesPromise;
+  const existingInflight = inflightCuadrantesPromises.get(scopeKey);
+  if (existingInflight && !options?.forceRefresh) {
+    const all = await existingInflight;
     return filterList(all);
   }
 
-  const fetchAll = (async (): Promise<CuadranteMaestro[]> => {
+  const fetchScope = (async (): Promise<CuadranteMaestro[]> => {
     try {
-      const q = query(
-        collection(db, CUADRANTES_COLLECTION),
-        orderBy('fechaCreacion', 'desc')
-      );
-      const snapshot = await getDocs(q);
+      const colRef = collection(db, CUADRANTES_COLLECTION);
       const todosCuadrantes: CuadranteMaestro[] = [];
-      snapshot.forEach((docSnap) => {
-        const item = docSnap.data() as CuadranteMaestro;
-        todosCuadrantes.push(normalizeCuadrante(item));
-      });
+
+      if (options?.tipoServicio) {
+        // Consultas acotadas por unidad para cumplir `allow list` en Firestore Rules para usuarios reales
+        const [snapTipo, snapGrupoId] = await Promise.allSettled([
+          getDocs(query(colRef, where('tipoServicio', '==', options.tipoServicio))),
+          getDocs(query(colRef, where('grupoId', '==', options.tipoServicio))),
+        ]);
+
+        const byId = new Map<string, CuadranteMaestro>();
+        let anySuccess = false;
+        let lastError: any = null;
+
+        for (const res of [snapTipo, snapGrupoId]) {
+          if (res.status === 'fulfilled') {
+            anySuccess = true;
+            res.value.forEach((docSnap) => {
+              const item = docSnap.data() as CuadranteMaestro;
+              const norm = normalizeCuadrante({ ...item, id: item.id || docSnap.id });
+              if (norm?.id) byId.set(norm.id, norm);
+            });
+          } else {
+            lastError = res.reason;
+          }
+        }
+
+        if (!anySuccess && lastError) {
+          throw lastError;
+        }
+        todosCuadrantes.push(...byId.values());
+      } else {
+        const q = query(colRef, orderBy('fechaCreacion', 'desc'));
+        const snapshot = await getDocs(q);
+        snapshot.forEach((docSnap) => {
+          const item = docSnap.data() as CuadranteMaestro;
+          todosCuadrantes.push(normalizeCuadrante({ ...item, id: item.id || docSnap.id }));
+        });
+      }
 
       if (todosCuadrantes.length > 0) {
         const mergedMap = new Map<string, CuadranteMaestro>();
@@ -234,12 +271,12 @@ export const getCuadrantes = async (options?: {
         memoryCuadrantesCache = Array.from(mergedMap.values()).sort(
           (a, b) => new Date(b.fechaCreacion || 0).getTime() - new Date(a.fechaCreacion || 0).getTime()
         );
-        lastCuadrantesFetchTs = Date.now();
+        lastCuadrantesFetchTsByScope.set(scopeKey, Date.now());
         saveLocalCache();
         return memoryCuadrantesCache;
       }
 
-      lastCuadrantesFetchTs = Date.now();
+      lastCuadrantesFetchTsByScope.set(scopeKey, Date.now());
       return memoryCuadrantesCache;
     } catch (err: any) {
       if (err?.code === 'resource-exhausted') {
@@ -249,12 +286,12 @@ export const getCuadrantes = async (options?: {
       }
       return memoryCuadrantesCache;
     } finally {
-      inflightCuadrantesPromise = null;
+      inflightCuadrantesPromises.delete(scopeKey);
     }
   })();
 
-  inflightCuadrantesPromise = fetchAll;
-  const allCuadrantes = await fetchAll;
+  inflightCuadrantesPromises.set(scopeKey, fetchScope);
+  const allCuadrantes = await fetchScope;
   const filtered = filterList(allCuadrantes);
 
   if (filtered.length === 0 && typeof window !== 'undefined' && localStorage.getItem('cuadrantes_manually_cleared') !== 'true') {
@@ -274,7 +311,8 @@ export const getCuadranteById = async (
   cuadranteId: string
 ): Promise<CuadranteMaestro | null> => {
   const cached = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
-  if (cached && Date.now() - lastCuadrantesFetchTs < CUADRANTES_CACHE_TTL_MS) {
+  const lastAllTs = lastCuadrantesFetchTsByScope.get('ALL') || 0;
+  if (cached && Date.now() - lastAllTs < CUADRANTES_CACHE_TTL_MS) {
     return normalizeCuadrante(cached);
   }
 
