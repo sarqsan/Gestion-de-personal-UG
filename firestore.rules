@@ -1,0 +1,832 @@
+rules_version = '2';
+
+// ============================================================================
+// REGLAS DE CONTROL DE ACCESO FIRESTORE — U.G. / U.S.
+// Principios:
+//  1. Denegación por defecto (default-deny) en todo el árbol.
+//  2. Autenticación real obligatoria vía Firebase Authentication (Google Admin
+//     verificado + Email/Password para personal vía /auth_links).
+//  3. Aislamiento estricto por unidad operativa (U.G. vs U.S.) y mínimo privilegio.
+//  4. Retirada definitiva de chat interno, matrículas OCR y datos médicos.
+//  5. Directorio operativo mínimo enmascarado (ABC***) para usuarios ordinarios.
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null &&
+        request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isBootstrapOwnerEmail() {
+      return isSignedIn() &&
+        request.auth.token.email == 'sarqsan2@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function authLinkPath() {
+      return /databases/$(database)/documents/auth_links/$(request.auth.uid);
+    }
+
+    function readLinkedCuentaUid() {
+      let d = get(authLinkPath()).data;
+      return ('cuentaUid' in d && d.cuentaUid is string) ? d.cuentaUid : request.auth.uid;
+    }
+
+    function resolvedAccountUid() {
+      return !isSignedIn()
+        ? ''
+        : (exists(/databases/$(database)/documents/cuentas/$(request.auth.uid))
+            ? request.auth.uid
+            : (exists(authLinkPath())
+                ? readLinkedCuentaUid()
+                : request.auth.uid));
+    }
+
+    function isSelfAccount(uid) {
+      return isSignedIn() && (
+        request.auth.uid == uid ||
+        (exists(authLinkPath()) && readLinkedCuentaUid() == uid)
+      );
+    }
+
+    function cuentaPathFor(uid) {
+      return /databases/$(database)/documents/cuentas/$(uid);
+    }
+
+    function isCuentaActiveByUid(uid) {
+      let p = cuentaPathFor(uid);
+      return exists(p) && get(p).data.get('activo', false) == true;
+    }
+
+    function cuentaIsActive(cta) {
+      return cta.get('activo', false) == true;
+    }
+
+    function cuentaIsAdmin(cta) {
+      return cta.get('rol', 'USUARIO') == 'ADMIN';
+    }
+
+    function cuentaIsActiveAdmin(cta) {
+      return cuentaIsActive(cta) && cuentaIsAdmin(cta);
+    }
+
+    function cuentaUnit(cta) {
+      return cta.get('tipoServicio', 'GUARDIA');
+    }
+
+    function cuentaPersonaId(cta) {
+      return cta.get('personaId', null);
+    }
+
+    function isActiveUser() {
+      let uid = resolvedAccountUid();
+      return isBootstrapOwnerEmail() || (isSignedIn() && isCuentaActiveByUid(uid));
+    }
+
+    function isAdmin() {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() &&
+        exists(p) &&
+        cuentaIsActiveAdmin(get(p).data)
+      );
+    }
+
+    function isDataUS(data) {
+      return ('tipoServicio' in data && data.tipoServicio == 'US') ||
+             ('grupo' in data && (data.grupo == 'US_SEGURIDAD' || data.grupo == 'U.S.')) ||
+             ('grupoId' in data && (data.grupoId == 'US' || data.grupoId == 'US_SEGURIDAD' || data.grupoId == 'U.S.')) ||
+             ('solicitanteGrupo' in data && (data.solicitanteGrupo == 'US_SEGURIDAD' || data.solicitanteGrupo == 'U.S.')) ||
+             ('destinatarioGrupo' in data && (data.destinatarioGrupo == 'US_SEGURIDAD' || data.destinatarioGrupo == 'U.S.')) ||
+             ('configuracionUS' in data && data.configuracionUS != null);
+    }
+
+    function isDataUG(data) {
+      return ('tipoServicio' in data && data.tipoServicio == 'GUARDIA') ||
+             ('grupo' in data && data.grupo == 'U.G.') ||
+             ('grupoId' in data && (data.grupoId == 'GUARDIA' || data.grupoId == 'U.G.')) ||
+             ('solicitanteGrupo' in data && data.solicitanteGrupo == 'U.G.');
+    }
+
+    // Bloqueo estricto de cualquier campo médico, adjunto clínico o texto libre de baja médica
+    function hasNoMedicalFields(data) {
+      return !data.keys().hasAny([
+        'motivo',
+        'motivoMedico',
+        'diagnostico',
+        'enfermedad',
+        'indisposicion',
+        'sintomas',
+        'parteMedico',
+        'justificanteMedico',
+        'adjuntoMedico',
+        'notasMedicas',
+        'observaciones',
+        'archivoUrl',
+        'archivoBase64',
+        'pdfUrl',
+        'documentoUrl',
+        'estadoAnalisisIA',
+        'diasDuracion'
+      ]) && (!('tipoAusencia' in data) || data.tipoAusencia != 'ENFERMEDAD');
+    }
+
+    function hasOnlyAllowedUserSessionLifecycleChanges() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly(['ultimoAcceso', 'requiereCambioCredenciales', 'fcmToken', 'ultimoTokenUpdate']) &&
+        (!changed.hasAny(['requiereCambioCredenciales']) ||
+          request.resource.data.requiereCambioCredenciales == false);
+    }
+
+    function canReadOwnPersonaOrAdmin(personaId) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() &&
+        exists(p) &&
+        cuentaIsActive(get(p).data) && (
+          cuentaIsAdmin(get(p).data) ||
+          (cuentaPersonaId(get(p).data) != null && cuentaPersonaId(get(p).data) == personaId)
+        )
+      );
+    }
+
+    function canAccessAdminOrUnitGet(data) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() &&
+        exists(p) &&
+        cuentaIsActive(get(p).data) && (
+          cuentaIsAdmin(get(p).data) ||
+          (cuentaUnit(get(p).data) == 'US' ? isDataUS(data) : (isDataUG(data) || !isDataUS(data)))
+        )
+      );
+    }
+
+    function canAccessAdminOrUnitList(data) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() &&
+        exists(p) &&
+        cuentaIsActive(get(p).data) && (
+          cuentaIsAdmin(get(p).data) ||
+          (cuentaUnit(get(p).data) == 'US' ? isDataUS(data) : isDataUG(data))
+        )
+      );
+    }
+
+    function canAccessAdminOrUS() {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() &&
+        exists(p) &&
+        cuentaIsActive(get(p).data) &&
+        (cuentaIsAdmin(get(p).data) || cuentaUnit(get(p).data) == 'US')
+      );
+    }
+
+    function canAccessAdminOrUG() {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() &&
+        exists(p) &&
+        cuentaIsActive(get(p).data) &&
+        (cuentaIsAdmin(get(p).data) || cuentaUnit(get(p).data) == 'GUARDIA')
+      );
+    }
+
+    function canUpdateCuenta(targetUid) {
+      let callerUid = resolvedAccountUid();
+      let p = cuentaPathFor(callerUid);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() &&
+        exists(p) &&
+        cuentaIsActive(get(p).data) && (
+          (callerUid == targetUid && hasOnlyAllowedUserSessionLifecycleChanges()) ||
+          (cuentaIsAdmin(get(p).data) && !('password' in request.resource.data))
+        )
+      );
+    }
+
+    function canGetSolicitudCambio(resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      let pid = cuentaPersonaId(cta);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+          cuentaIsAdmin(cta) ||
+          (pid != null && 'solicitantePersonaId' in resData && resData.solicitantePersonaId == pid) ||
+          (pid != null && 'destinatarioPersonaId' in resData && resData.destinatarioPersonaId == pid) ||
+          (cuentaUnit(cta) == 'US' ? isDataUS(resData) : (isDataUG(resData) || !isDataUS(resData)))
+        )
+      );
+    }
+
+    function canListSolicitudCambio(resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      let pid = cuentaPersonaId(cta);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+          cuentaIsAdmin(cta) ||
+          (pid != null && 'solicitantePersonaId' in resData && resData.solicitantePersonaId == pid) ||
+          (pid != null && 'destinatarioPersonaId' in resData && resData.destinatarioPersonaId == pid) ||
+          (cuentaUnit(cta) == 'US' ? isDataUS(resData) : isDataUG(resData))
+        )
+      );
+    }
+
+    function canCreateSolicitudCambio(reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      let pid = cuentaPersonaId(cta);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+          cuentaIsAdmin(cta) || (
+            pid != null &&
+            'solicitantePersonaId' in reqData &&
+            'destinatarioPersonaId' in reqData &&
+            'estado' in reqData &&
+            reqData.solicitantePersonaId == pid &&
+            reqData.solicitantePersonaId != reqData.destinatarioPersonaId &&
+            reqData.estado == 'PENDIENTE_COMPAÑERO' &&
+            !reqData.keys().hasAny([
+              'autorizacionAdmin',
+              'aprobadoPorAdminUid',
+              'fechaResolucionAdmin',
+              'documentoFirmadoId'
+            ])
+          )
+        )
+      );
+    }
+
+    function canUpdateSolicitudCambio(resData, reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      let pid = cuentaPersonaId(cta);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+          cuentaIsAdmin(cta) || (
+            pid != null &&
+            'estado' in resData &&
+            'estado' in reqData && (
+              (
+                'destinatarioPersonaId' in resData &&
+                resData.destinatarioPersonaId == pid &&
+                resData.estado == 'PENDIENTE_COMPAÑERO' &&
+                reqData.estado in ['ACEPTADA_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO', 'RECHAZADA_COMPAÑERO', 'PENDIENTE_ADMIN'] &&
+                reqData.diff(resData).affectedKeys().hasOnly([
+                  'estado',
+                  'fechaRespuestaCompanero',
+                  'firmaDestinatario',
+                  'fechaFirmaDestinatario',
+                  'esContraoferta',
+                  'servicioDevolucionId',
+                  'servicioDevolucionFecha',
+                  'servicioDevolucionSlot',
+                  'historialContraofertas',
+                  'motivoRechazoCompanero'
+                ])
+              ) || (
+                'solicitantePersonaId' in resData &&
+                resData.solicitantePersonaId == pid &&
+                resData.estado in ['PENDIENTE_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO'] &&
+                reqData.estado in ['CANCELADA', 'PENDIENTE_ADMIN', 'ACEPTADA_COMPAÑERO'] &&
+                reqData.diff(resData).affectedKeys().hasOnly([
+                  'estado',
+                  'firmaSolicitante',
+                  'fechaFirmaSolicitante',
+                  'motivoCancelacion',
+                  'fechaRespuestaCompanero'
+                ])
+              )
+            )
+          )
+        )
+      );
+    }
+
+    function canReadSignedDoc(data) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      let pid = cuentaPersonaId(cta);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+          cuentaIsAdmin(cta) || (
+            pid != null && (
+              ('personaA' in data && data.personaA != null && 'id' in data.personaA && data.personaA.id == pid) ||
+              ('personaB' in data && data.personaB != null && 'id' in data.personaB && data.personaB.id == pid)
+            )
+          )
+        )
+      );
+    }
+
+    function canUpdateIncidenciaUG(resData, reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      let pid = cuentaPersonaId(cta);
+      return hasNoMedicalFields(reqData) && (
+        isBootstrapOwnerEmail() || (
+          isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+            cuentaIsAdmin(cta) || (
+              cuentaUnit(cta) == 'GUARDIA' &&
+              pid != null &&
+              'estado' in reqData &&
+              reqData.estado in [
+                'IMAGINARIA_ACTIVADA_COBERTURA',
+                'COBERTURA_ACEPTADA_PENDIENTE_ADMIN',
+                'CANCELADA'
+              ] &&
+              reqData.diff(resData).affectedKeys().hasOnly([
+                'confirmacionImaginaria',
+                'imaginariaAceptantePersonaId',
+                'imaginariaAceptanteNombre',
+                'imaginariaAceptanteEmpleo',
+                'fechaAceptacionImaginaria',
+                'estado'
+              ]) &&
+              (
+                ('titularPersonaId' in resData && resData.titularPersonaId == pid) ||
+                ('imaginariaNotificadaPersonaId' in resData && resData.imaginariaNotificadaPersonaId == pid) ||
+                ('imaginariaRol1PersonaId' in resData && resData.imaginariaRol1PersonaId == pid) ||
+                ('imaginariaRol2PersonaId' in resData && resData.imaginariaRol2PersonaId == pid) ||
+                ('confirmacionImaginaria' in resData &&
+                 resData.confirmacionImaginaria != null &&
+                 'personaId' in resData.confirmacionImaginaria &&
+                 resData.confirmacionImaginaria.personaId == pid)
+              )
+            )
+          )
+        )
+      );
+    }
+
+    function canReadAusenciaUS(resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      let pid = cuentaPersonaId(cta);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+          cuentaIsAdmin(cta) || (
+            cuentaUnit(cta) == 'US' &&
+            pid != null &&
+            'personaId' in resData &&
+            resData.personaId == pid
+          )
+        )
+      );
+    }
+
+    function canCreateAusenciaUS(reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      let pid = cuentaPersonaId(cta);
+      return hasNoMedicalFields(reqData) && (
+        isBootstrapOwnerEmail() || (
+          isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+            cuentaIsAdmin(cta) || (
+              cuentaUnit(cta) == 'US' &&
+              pid != null &&
+              'personaId' in reqData &&
+              'estado' in reqData &&
+              reqData.personaId == pid &&
+              reqData.estado in ['PENDIENTE_ADMIN', 'PENDIENTE'] &&
+              !reqData.keys().hasAny(['adminResolucionNombre', 'fechaResolucion'])
+            )
+          )
+        )
+      );
+    }
+
+    function canGetNotificacion(resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      let pid = cuentaPersonaId(cta);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+          cuentaIsAdmin(cta) ||
+          (pid != null && 'destinatarioPersonaId' in resData && resData.destinatarioPersonaId == pid) ||
+          ('destinatarioUid' in resData && resData.destinatarioUid == uid) ||
+          ('esParaTodos' in resData && resData.esParaTodos == true &&
+            (!('tipoServicio' in resData) ||
+              (cuentaUnit(cta) == 'US' ? isDataUS(resData) : (isDataUG(resData) || !isDataUS(resData)))))
+        )
+      );
+    }
+
+    function canListNotificacion(resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      let pid = cuentaPersonaId(cta);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+          cuentaIsAdmin(cta) ||
+          (pid != null && 'destinatarioPersonaId' in resData && resData.destinatarioPersonaId == pid) ||
+          ('destinatarioUid' in resData && resData.destinatarioUid == uid) ||
+          ('esParaTodos' in resData && resData.esParaTodos == true &&
+            (cuentaUnit(cta) == 'US' ? isDataUS(resData) : isDataUG(resData)))
+        )
+      );
+    }
+
+    function canCreateNotificacion(reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      return (
+        isBootstrapOwnerEmail() || (
+          isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+            cuentaIsAdmin(cta) || (
+              (!('esParaTodos' in reqData) || reqData.esParaTodos != true) &&
+              (!('tipoServicio' in reqData) ||
+                (cuentaUnit(cta) == 'US' ? isDataUS(reqData) : (isDataUG(reqData) || !isDataUS(reqData))))
+            )
+          )
+        )
+      ) &&
+      (!('tipo' in reqData) || !(reqData.tipo in ['MENSAJE_ADMINISTRATIVO', 'MENSAJE_CHAT'])) &&
+      (!('linkTab' in reqData) || reqData.linkTab != 'chat');
+    }
+
+    function canUpdateNotificacion(resData, reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      let cta = get(p).data;
+      let pid = cuentaPersonaId(cta);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() && exists(p) && cuentaIsActive(cta) && (
+          cuentaIsAdmin(cta) || (
+            (
+              (
+                (pid != null && 'destinatarioPersonaId' in resData && resData.destinatarioPersonaId == pid) ||
+                ('destinatarioUid' in resData && resData.destinatarioUid == uid)
+              ) &&
+              reqData.diff(resData).affectedKeys().hasOnly(['leida', 'leidoPor', 'fechaLeida'])
+            ) || (
+              'esParaTodos' in resData &&
+              resData.esParaTodos == true &&
+              (!('tipoServicio' in resData) ||
+                (cuentaUnit(cta) == 'US' ? isDataUS(resData) : (isDataUG(resData) || !isDataUS(resData)))) &&
+              reqData.diff(resData).affectedKeys().hasOnly(['leidoPor'])
+            )
+          )
+        )
+      );
+    }
+
+    function canCreateAuditLog(reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() &&
+        exists(p) && cuentaIsActive(get(p).data) &&
+        'adminUid' in reqData &&
+        (reqData.adminUid == uid || reqData.adminUid == request.auth.uid) &&
+        'accion' in reqData && reqData.accion is string &&
+        'detalles' in reqData && reqData.detalles is string
+      );
+    }
+
+    function canCreatePatrullaAudit(reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isBootstrapOwnerEmail() || (
+        isSignedIn() &&
+        exists(p) && cuentaIsActive(get(p).data) && (
+          ('usuarioUid' in reqData && (reqData.usuarioUid == uid || reqData.usuarioUid == request.auth.uid)) ||
+          ('adminUid' in reqData && (reqData.adminUid == uid || reqData.adminUid == request.auth.uid))
+        )
+      );
+    }
+
+    function hasValidBackupChunkPayload(backupId) {
+      let d = request.resource.data;
+      return 'backupId' in d && d.backupId == backupId &&
+        'indice' in d && d.indice is int && d.indice >= 0 &&
+        'totalFragmentos' in d && d.totalFragmentos is int && d.totalFragmentos > 0 &&
+        'contenido' in d && d.contenido is string &&
+        'bytes' in d && d.bytes is int && d.bytes > 0 &&
+        'chunkSha256' in d && d.chunkSha256 is string && d.chunkSha256.size() == 64;
+    }
+
+    // ------------------------------------------------------------------------
+    // 0. VÍNCULOS ATÓMICOS DE PRIMER ACCESO (/auth_links + /cuenta_auth_locks)
+    // ------------------------------------------------------------------------
+    match /auth_links/{firebaseUid} {
+      allow get: if (isSignedIn() && request.auth.uid == firebaseUid) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isBootstrapOwnerEmail() || (
+        isSignedIn() &&
+        request.auth.uid == firebaseUid &&
+        request.resource.data.keys().hasOnly(['firebaseUid', 'cuentaUid', 'email', 'createdAt']) &&
+        !exists(/databases/$(database)/documents/auth_links/$(firebaseUid)) &&
+        'firebaseUid' in request.resource.data &&
+        request.resource.data.firebaseUid == firebaseUid &&
+        'cuentaUid' in request.resource.data &&
+        request.resource.data.cuentaUid is string &&
+        exists(/databases/$(database)/documents/cuentas/$(request.resource.data.cuentaUid)) &&
+        get(/databases/$(database)/documents/cuentas/$(request.resource.data.cuentaUid)).data.rol == 'USUARIO' &&
+        get(/databases/$(database)/documents/cuentas/$(request.resource.data.cuentaUid)).data.activo == true &&
+        get(/databases/$(database)/documents/cuentas/$(request.resource.data.cuentaUid)).data.get('requiereCambioCredenciales', true) == true &&
+        get(/databases/$(database)/documents/cuentas/$(request.resource.data.cuentaUid)).data.email == request.auth.token.email &&
+        !exists(/databases/$(database)/documents/cuenta_auth_locks/$(request.resource.data.cuentaUid)) &&
+        existsAfter(/databases/$(database)/documents/cuenta_auth_locks/$(request.resource.data.cuentaUid)) &&
+        getAfter(/databases/$(database)/documents/cuenta_auth_locks/$(request.resource.data.cuentaUid)).data.firebaseUid == firebaseUid
+      ) || (request.auth.uid != firebaseUid && isAdmin());
+      allow update: if isAdmin() &&
+        'firebaseUid' in request.resource.data &&
+        request.resource.data.firebaseUid == firebaseUid &&
+        'cuentaUid' in request.resource.data &&
+        request.resource.data.cuentaUid is string;
+      allow delete: if isAdmin();
+    }
+
+    match /cuenta_auth_locks/{cuentaUid} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isBootstrapOwnerEmail() || (
+        isSignedIn() &&
+        request.resource.data.keys().hasOnly(['cuentaUid', 'firebaseUid', 'email', 'lockedAt']) &&
+        !exists(/databases/$(database)/documents/cuenta_auth_locks/$(cuentaUid)) &&
+        'cuentaUid' in request.resource.data &&
+        request.resource.data.cuentaUid == cuentaUid &&
+        'firebaseUid' in request.resource.data &&
+        request.resource.data.firebaseUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/cuentas/$(cuentaUid)) &&
+        get(/databases/$(database)/documents/cuentas/$(cuentaUid)).data.rol == 'USUARIO' &&
+        get(/databases/$(database)/documents/cuentas/$(cuentaUid)).data.activo == true &&
+        get(/databases/$(database)/documents/cuentas/$(cuentaUid)).data.get('requiereCambioCredenciales', true) == true &&
+        get(/databases/$(database)/documents/cuentas/$(cuentaUid)).data.email == request.auth.token.email &&
+        existsAfter(/databases/$(database)/documents/auth_links/$(request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/auth_links/$(request.auth.uid)).data.cuentaUid == cuentaUid
+      );
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------------
+    // 1. CUENTAS DE ACCESO Y SUBCOLECCIONES POR USUARIO
+    // ------------------------------------------------------------------------
+    match /cuentas/{uid} {
+      allow get: if isBootstrapOwnerEmail() || (isSignedIn() && isSelfAccount(uid)) || isAdmin();
+      allow list: if isAdmin() || (
+        isSignedIn() &&
+        request.auth.token.email != null &&
+        resource.data.activo == true &&
+        resource.data.email == request.auth.token.email && (
+          resource.data.rol == 'USUARIO' ||
+          (resource.data.rol == 'ADMIN' && request.auth.token.email_verified == true)
+        )
+      );
+      allow create: if (isAdmin() || isBootstrapOwnerEmail()) && !('password' in request.resource.data);
+      allow update: if canUpdateCuenta(uid);
+      allow delete: if isAdmin();
+
+      match /fcmTokens/{tokenId} {
+        allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
+        allow create, update: if isSignedIn() &&
+          isSelfAccount(uid) &&
+          isCuentaActiveByUid(uid) &&
+          'uid' in request.resource.data &&
+          request.resource.data.uid == uid;
+        allow delete: if (isSignedIn() && isSelfAccount(uid) && isCuentaActiveByUid(uid)) || isAdmin();
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. PERSONAS Y DIRECTORIO OPERATIVO ENMASCARADO (ABC***)
+    // ------------------------------------------------------------------------
+    match /personas/{personaId} {
+      allow read: if canReadOwnPersonaOrAdmin(personaId);
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /directorio_operativo/{personaId} {
+      allow read: if canAccessAdminOrUnitList(resource.data);
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------------
+    // 3. CICLOS Y CUADRANTES
+    // ------------------------------------------------------------------------
+    match /ciclos/{cicloId} {
+      allow read: if isActiveUser();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /cuadrantes/{cuadranteId} {
+      allow get: if canAccessAdminOrUnitGet(resource.data);
+      allow list: if canAccessAdminOrUnitList(resource.data);
+      allow create, update, delete: if isAdmin();
+
+      match /servicios/{servicioId} {
+        allow read: if canAccessAdminOrUnitGet(get(/databases/$(database)/documents/cuadrantes/$(cuadranteId)).data);
+        allow create, update, delete: if isAdmin();
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. SOLICITUDES DE CAMBIO Y DOCUMENTOS FIRMADOS
+    // ------------------------------------------------------------------------
+    match /solicitudes_cambio/{solicitudId} {
+      allow get: if canGetSolicitudCambio(resource.data);
+      allow list: if canListSolicitudCambio(resource.data);
+      allow create: if canCreateSolicitudCambio(request.resource.data);
+      allow update: if canUpdateSolicitudCambio(resource.data, request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /documentos_cambios_firmados/{docId} {
+      allow read: if canReadSignedDoc(resource.data);
+      allow create: if isAdmin() &&
+        'codigoVerificacion' in request.resource.data &&
+        request.resource.data.codigoVerificacion is string &&
+        request.resource.data.codigoVerificacion.size() >= 8 &&
+        'solicitudId' in request.resource.data &&
+        request.resource.data.solicitudId is string;
+      allow update, delete: if false;
+    }
+
+    match /documentos_cambio_firmados/{docId} {
+      allow read: if canReadSignedDoc(resource.data);
+      allow create, update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // 5. INCIDENCIAS OPERATIVAS (SIN DATOS MÉDICOS) Y AUSENCIAS U.S.
+    // ------------------------------------------------------------------------
+    match /incidencias_ausencia/{incidenciaId} {
+      allow read: if canAccessAdminOrUG();
+      allow create: if isAdmin() && hasNoMedicalFields(request.resource.data);
+      allow update: if canUpdateIncidenciaUG(resource.data, request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /ausencias_us/{ausenciaId} {
+      allow read: if canReadAusenciaUS(resource.data);
+      allow create: if canCreateAusenciaUS(request.resource.data);
+      allow update, delete: if isAdmin();
+    }
+
+    match /imaginarias_activadas_us/{compId} {
+      allow read: if canAccessAdminOrUS();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /compensacion_imaginarias_us/{compId} {
+      allow read: if canAccessAdminOrUS();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------------
+    // 6. NOTIFICACIONES, FCM Y PATRULLAS
+    // ------------------------------------------------------------------------
+    match /notificaciones/{notifId} {
+      allow get: if canGetNotificacion(resource.data);
+      allow list: if canListNotificacion(resource.data);
+      allow create: if canCreateNotificacion(request.resource.data);
+      allow update: if canUpdateNotificacion(resource.data, request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /fcmTokens/{tokenId} {
+      allow read: if isAdmin() || (isSignedIn() && 'uid' in resource.data && isSelfAccount(resource.data.uid));
+      allow create, update: if isSignedIn() && 'uid' in request.resource.data &&
+        isSelfAccount(request.resource.data.uid) && isCuentaActiveByUid(request.resource.data.uid);
+      allow delete: if isAdmin() || (isSignedIn() && 'uid' in resource.data &&
+        isSelfAccount(resource.data.uid) && isCuentaActiveByUid(resource.data.uid));
+    }
+
+    match /patrullas/{patrullaId} {
+      allow read: if canAccessAdminOrUG();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /patrullas_config/{configId} {
+      allow read: if canAccessAdminOrUG();
+      allow write: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------------
+    // 7. CONFIGURACIÓN, ENVÍOS EMAIL, RESPALDOS Y AUDITORÍA (SOLO ADMIN)
+    // ------------------------------------------------------------------------
+    match /configuracion_sistema/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /envios_email_cambios/{envioId} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    match /respaldos_sistema/{backupId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() &&
+        'id' in request.resource.data &&
+        request.resource.data.id is string &&
+        'tipoServicio' in request.resource.data &&
+        request.resource.data.tipoServicio in ['GUARDIA', 'US'] &&
+        'tipo' in request.resource.data &&
+        request.resource.data.tipo in ['AUTOMATICO', 'MANUAL', 'EMERGENCIA_PRE_RESTAURACION'];
+      allow update, delete: if false;
+
+      match /fragmentos/{chunkId} {
+        allow read: if isAdmin();
+        allow create: if isAdmin() && hasValidBackupChunkPayload(backupId);
+        allow update, delete: if false;
+      }
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if canCreateAuditLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /patrullas_audit/{logId} {
+      allow read: if isAdmin();
+      allow create: if canCreatePatrullaAudit(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // 8. COLECCIONES RETIRADAS DEFINITIVAMENTE (BLOQUEO TOTAL)
+    //    Chat interno, Partes médicos, Matrículas OCR y colecciones heredadas.
+    // ------------------------------------------------------------------------
+    match /mensajes_chat/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /partes_medicos/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /matriculas_autorizadas/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /matriculas_indice_verificacion/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /matriculas_auditoria/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /invitaciones_alta/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /decisiones_alias/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /propuestas_alias/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /configuracion_politica_alias/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /aceptaciones_proteccion_datos/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /sesiones_revocadas/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /bloqueos_acceso/{docId=**} {
+      allow read, write: if false;
+    }
+
+    match /rate_limits_servidor/{docId=**} {
+      allow read, write: if false;
+    }
+
+    // Denegación por defecto para cualquier otra ruta
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
