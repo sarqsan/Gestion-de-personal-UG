@@ -3,7 +3,8 @@ import { Modal } from '../common/Modal';
 import { Persona, Cuenta, RolUsuario } from '../../types';
 import { getApellidoUG, getRolUG } from '../../utils/ugNomenclatura';
 import { FIREBASE_RUNTIME_ENV, WRITE_BLOCKED_ERROR_MESSAGE } from '../../firebase/config';
-import { Shield, User, AlertTriangle } from 'lucide-react';
+import { enviarCorreoRestablecimientoPassword } from '../../services/cuentasService';
+import { Shield, User, AlertTriangle, Mail, CheckCircle2 } from 'lucide-react';
 
 interface CuentaModalProps {
   isOpen: boolean;
@@ -36,6 +37,8 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
   const [personaId, setPersonaId] = useState<string>('');
   const [activo, setActivo] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [sendingReset, setSendingReset] = useState(false);
+  const [resetSentMsg, setResetSentMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -57,6 +60,7 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
       setActivo(true);
     }
     setError(null);
+    setResetSentMsg(null);
   }, [cuentaToEdit, isOpen]);
 
   const handlePersonaSelect = (pId: string) => {
@@ -117,6 +121,26 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
   };
 
   const isEditing = Boolean(cuentaToEdit);
+  const cleanEmailLower = email.trim().toLowerCase();
+  const canSendResetEmail =
+    isEditing &&
+    cleanEmailLower.includes('@') &&
+    !cleanEmailLower.endsWith('.local') &&
+    !cleanEmailLower.endsWith('@portal.es');
+
+  const handleSendPasswordReset = async () => {
+    setSendingReset(true);
+    setError(null);
+    setResetSentMsg(null);
+    try {
+      await enviarCorreoRestablecimientoPassword(cleanEmailLower);
+      setResetSentMsg(`Enlace de restablecimiento enviado a ${cleanEmailLower}.`);
+    } catch (err: any) {
+      setError(err?.message || 'No se pudo enviar el correo de restablecimiento.');
+    } finally {
+      setSendingReset(false);
+    }
+  };
 
   return (
     <Modal
@@ -141,8 +165,15 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
         )}
 
         {error && (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300 leading-relaxed">
             {error}
+          </div>
+        )}
+
+        {resetSentMsg && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+            <span>{resetSentMsg}</span>
           </div>
         )}
 
@@ -216,12 +247,12 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              {isEditing ? 'Nueva Contraseña (Solo metadatos)' : 'Contraseña Inicial'}
+              {isEditing ? 'Contraseña de Acceso (Firebase Auth)' : 'Contraseña de Acceso'}
             </label>
             <input
               id="input-cuenta-password"
               type="text"
-              placeholder={isEditing ? 'Dejar en blanco para mantener' : 'Ej: garciarol1'}
+              placeholder={isEditing ? 'Mín. 6 chars (vacío = mantener)' : 'Mín. 6 caracteres (opcional en usuario)'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-white font-mono"
@@ -229,9 +260,26 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
           </div>
         </div>
         {isEditing && (
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug -mt-2">
-            Nota: Para reiniciar la clave de acceso de un usuario en Firebase Auth, usa <strong>«Restablecer Primer Acceso»</strong>; para tu propia contraseña de administrador usa el botón <strong>Clave</strong> de la barra superior.
-          </p>
+          <div className="space-y-2 -mt-1">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+              Si esta cuenta aún no se ha activado en Firebase Authentication, introducir aquí una contraseña (mín. 6 caracteres) la creará en Firebase Auth al instante. Si ya fue activada previamente, el titular puede cambiarla desde su sesión (<strong>Clave</strong>) o puedes borrar el usuario en <strong>Firebase Console → Authentication</strong> antes de reasignarla.
+            </p>
+            {canSendResetEmail && (
+              <button
+                type="button"
+                onClick={handleSendPasswordReset}
+                disabled={sendingReset}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-[11px] font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 cursor-pointer"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>
+                  {sendingReset
+                    ? 'Enviando enlace...'
+                    : `Enviar email de restablecimiento a ${cleanEmailLower}`}
+                </span>
+              </button>
+            )}
+          </div>
         )}
 
         {/* Rol */}

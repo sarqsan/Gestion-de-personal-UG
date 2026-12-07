@@ -237,7 +237,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (err?.code === 'auth/unauthorized-domain') {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'este dominio';
-        const msg = `El dominio de previsualización (${host}) no está autorizado en Firebase Authentication. Añádelo en Firebase Console → Authentication → Configuración → Dominios autorizados.`;
+        const msg = `El dominio actual (${host}) no está autorizado en Firebase Authentication. Añádelo en Firebase Console → Authentication → Configuración → Dominios autorizados.`;
         setAuthError(msg);
         return { success: false, message: msg };
       }

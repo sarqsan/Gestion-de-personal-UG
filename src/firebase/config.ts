@@ -429,7 +429,7 @@ export function installFirestoreWriteShield(firestoreInstance: Firestore): Fires
   return firestoreInstance;
 }
 
-const firebaseConfig = {
+export const firebaseConfig = {
   apiKey: firebaseConfigJson.apiKey,
   authDomain: firebaseConfigJson.authDomain,
   projectId: firebaseConfigJson.projectId,

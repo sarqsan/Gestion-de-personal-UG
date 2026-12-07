@@ -9,10 +9,14 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { initializeApp, deleteApp, type FirebaseApp } from 'firebase/app';
 import {
+  getAuth,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   updatePassword,
+  linkWithCredential,
+  sendPasswordResetEmail,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   EmailAuthProvider,
@@ -22,6 +26,7 @@ import {
 import {
   auth,
   db,
+  firebaseConfig,
   FIREBASE_RUNTIME_ENV,
   WRITE_BLOCKED_ERROR_MESSAGE,
 } from '../firebase/config';
@@ -65,7 +70,7 @@ export const buildUsuarioPortalCredentials = (nombre: string, empleo: string) =>
 
 const parseUsuarioLoginIdentifier = (
   identificador: string
-): { candidateEmail: string; defaultUsername: string | null } | null => {
+): { candidateEmail: string; defaultUsername: string | null; isUsuarioRolPattern: boolean } | null => {
   const raw = (identificador || '').trim().toLowerCase();
   if (!raw) return null;
 
@@ -78,6 +83,7 @@ const parseUsuarioLoginIdentifier = (
     return {
       candidateEmail: raw,
       defaultUsername: normLocal || null,
+      isUsuarioRolPattern: false,
     };
   }
 
@@ -96,6 +102,7 @@ const parseUsuarioLoginIdentifier = (
   return {
     candidateEmail: `${apellido}.${rolSuffix}@portal.es`,
     defaultUsername: `${apellido}${rolSuffix}`,
+    isUsuarioRolPattern: true,
   };
 };
 
@@ -298,17 +305,26 @@ export const autenticarUsuarioPorCredenciales = async (
   identificador: string,
   pass: string
 ): Promise<{ success: boolean; cuenta?: Cuenta; error?: string }> => {
-  const parsed = parseUsuarioLoginIdentifier(identificador);
+  const rawIdent = (identificador || '').trim();
+  const parsed = parseUsuarioLoginIdentifier(rawIdent);
   const cleanPass = (pass || '').trim();
 
-  if (!parsed || !cleanPass) {
+  if (!rawIdent || !cleanPass) {
     return {
       success: false,
-      error: 'Introduce tu usuario y rol en minúsculas (ej: sanchezrol1) y tu contraseña.',
+      error: 'Introduce tu usuario+rol (ej: sanchezrol1) o correo de administrador y tu contraseña.',
     };
   }
 
-  const { candidateEmail, defaultUsername } = parsed;
+  if (!parsed) {
+    return {
+      success: false,
+      error:
+        'Para iniciar sesión como Administrador con contraseña, introduce tu correo electrónico completo (ej: tu_correo@gmail.com o nombre@grupo.local). El personal usa apellido+rol (ej: sanchezrol1).',
+    };
+  }
+
+  const { candidateEmail, defaultUsername, isUsuarioRolPattern } = parsed;
   const normPass = normalizarTextoComparacion(cleanPass);
 
   // 1. Intentar inicio de sesión estándar en Firebase Auth
@@ -321,6 +337,24 @@ export const autenticarUsuarioPorCredenciales = async (
       const adminCuenta = await getCuentaByUid(fbUid);
       if (adminCuenta && adminCuenta.activo) {
         return { success: true, cuenta: adminCuenta };
+      }
+      if (!adminCuenta) {
+        const now = new Date().toISOString();
+        return {
+          success: true,
+          cuenta: {
+            id: fbUid,
+            uid: fbUid,
+            personaId: null,
+            email: OWNER_ADMIN_EMAIL,
+            nombre: cred.user.displayName || 'Administrador',
+            rol: 'ADMIN',
+            activo: true,
+            requiereCambioCredenciales: false,
+            fechaCreacion: now,
+            ultimoAcceso: now,
+          },
+        };
       }
     }
 
@@ -366,6 +400,15 @@ export const autenticarUsuarioPorCredenciales = async (
         error: 'No se pudo verificar el acceso. Comprueba tus datos e inténtalo de nuevo.',
       };
     }
+  }
+
+  // Si usó correo completo (@), no intentar flujo de Primer Acceso usuario+rol
+  if (!isUsuarioRolPattern) {
+    return {
+      success: false,
+      error:
+        'Correo electrónico o contraseña incorrectos. Verifica que has escrito tu correo completo y tu contraseña actual (si entrabas con Google y aún no vinculaste clave, entra con Google y guárdala desde el botón Clave).',
+    };
   }
 
   // 2. Primer acceso: solo si usuario y contraseña coinciden con el patrón inicial usuario+rol
@@ -446,9 +489,10 @@ export const autenticarUsuarioPorCredenciales = async (
 };
 
 /**
- * Actualiza únicamente la contraseña en Firebase Auth tras el primer acceso
+ * Actualiza o vincula la contraseña en Firebase Auth para el usuario actual
  * y marca `requiereCambioCredenciales: false` en Firestore.
- * No permite cambiar username ni campos de perfil a usuarios ordinarios.
+ * Si la cuenta solo estaba autenticada con Google, vincula el proveedor `password`
+ * mediante `linkWithCredential` para habilitar el acceso por correo + contraseña.
  */
 export const actualizarCredencialesUsuario = async (
   uid: string,
@@ -471,18 +515,45 @@ export const actualizarCredencialesUsuario = async (
   }
 
   if (currentUser) {
-    try {
+    const providers = (currentUser.providerData || []).map((p) => p.providerId);
+    const hasPasswordProvider = providers.includes('password');
+    const userEmail = (currentUser.email || '').trim();
+
+    const applyPasswordToAuthUser = async () => {
+      if (!hasPasswordProvider && userEmail) {
+        try {
+          const emailCred = EmailAuthProvider.credential(userEmail, passTrim);
+          await linkWithCredential(currentUser, emailCred);
+          await currentUser.reload().catch(() => {});
+          return;
+        } catch (linkErr: any) {
+          const linkCode = linkErr?.code || '';
+          if (
+            linkCode === 'auth/provider-already-linked' ||
+            linkCode === 'auth/credential-already-in-use'
+          ) {
+            await updatePassword(currentUser, passTrim);
+            await currentUser.reload().catch(() => {});
+            return;
+          }
+          throw linkErr;
+        }
+      }
       await updatePassword(currentUser, passTrim);
+      await currentUser.reload().catch(() => {});
+    };
+
+    try {
+      await applyPasswordToAuthUser();
     } catch (err: any) {
       if (err?.code === 'auth/requires-recent-login') {
-        const providers = (currentUser.providerData || []).map((p) => p.providerId);
-        if (currentPassword && currentPassword.trim() && currentUser.email) {
-          const cred = EmailAuthProvider.credential(currentUser.email, currentPassword.trim());
+        if (hasPasswordProvider && currentPassword && currentPassword.trim() && userEmail) {
+          const cred = EmailAuthProvider.credential(userEmail, currentPassword.trim());
           await reauthenticateWithCredential(currentUser, cred);
-          await updatePassword(currentUser, passTrim);
-        } else if (providers.includes('google.com') && !currentPassword) {
+          await applyPasswordToAuthUser();
+        } else if (providers.includes('google.com')) {
           await reauthenticateWithPopup(currentUser, new GoogleAuthProvider());
-          await updatePassword(currentUser, passTrim);
+          await applyPasswordToAuthUser();
         } else {
           throw err;
         }
@@ -532,7 +603,120 @@ export const actualizarCredencialesUsuario = async (
 };
 
 /**
+ * Envía un correo oficial de restablecimiento de contraseña mediante Firebase Auth
+ * para cuentas con dirección de correo real (no dominios internos .local / @portal.es).
+ */
+export const enviarCorreoRestablecimientoPassword = async (email: string): Promise<void> => {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Introduce un correo electrónico válido para enviar el enlace de restablecimiento.');
+  }
+  if (cleanEmail.endsWith('.local') || cleanEmail.endsWith('@portal.es')) {
+    throw new Error(
+      'Las cuentas con dominio interno (.local o @portal.es) no tienen buzón de correo real para recibir enlaces de restablecimiento.'
+    );
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
+};
+
+/**
+ * Provisiona un usuario real en Firebase Authentication sin cerrar la sesión del Administrador
+ * actual usando una instancia secundaria efímera de Firebase App, y enlaza /auth_links + /cuenta_auth_locks.
+ */
+export const provisionarFirebaseAuthSecundario = async (
+  email: string,
+  password: string,
+  cuentaUid: string
+): Promise<{ firebaseUid: string }> => {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const cleanPass = (password || '').trim();
+
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Introduce un correo electrónico válido para registrar el acceso en Firebase Auth.');
+  }
+  if (cleanPass.length < 6) {
+    throw new Error('La contraseña debe tener al menos 6 caracteres.');
+  }
+  if (FIREBASE_RUNTIME_ENV.blockWrites) {
+    throw new Error(WRITE_BLOCKED_ERROR_MESSAGE);
+  }
+
+  const secAppName = `provision-auth-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  let secApp: FirebaseApp | null = null;
+  let secAuth: ReturnType<typeof getAuth> | null = null;
+  let createdCredUser: any = null;
+
+  try {
+    secApp = initializeApp(firebaseConfig, secAppName);
+    secAuth = getAuth(secApp);
+
+    const cred = await createUserWithEmailAndPassword(secAuth, cleanEmail, cleanPass);
+    createdCredUser = cred.user;
+    const newFbUid = cred.user.uid;
+
+    const existingLockSnap = await getDoc(doc(db, CUENTA_LOCKS_COLLECTION, cuentaUid));
+    const oldFbUid = existingLockSnap.exists()
+      ? (existingLockSnap.data() as any)?.firebaseUid
+      : null;
+
+    const now = new Date().toISOString();
+    const batch = writeBatch(db);
+    if (oldFbUid && typeof oldFbUid === 'string' && oldFbUid !== newFbUid) {
+      batch.delete(doc(db, AUTH_LINKS_COLLECTION, oldFbUid));
+    }
+    batch.set(doc(db, AUTH_LINKS_COLLECTION, newFbUid), {
+      firebaseUid: newFbUid,
+      cuentaUid,
+      email: cleanEmail,
+      createdAt: now,
+    });
+    batch.set(doc(db, CUENTA_LOCKS_COLLECTION, cuentaUid), {
+      cuentaUid,
+      firebaseUid: newFbUid,
+      email: cleanEmail,
+      lockedAt: now,
+    });
+    await batch.commit();
+
+    return { firebaseUid: newFbUid };
+  } catch (err: any) {
+    // Si la escritura de enlaces en Firestore falló tras crear el usuario en Auth, revertir Auth
+    if (createdCredUser) {
+      await createdCredUser.delete().catch(() => {});
+    }
+
+    const code = err?.code || '';
+    if (code === 'auth/email-already-in-use') {
+      const isInternalDomain = cleanEmail.endsWith('.local') || cleanEmail.endsWith('@portal.es');
+      if (isInternalDomain) {
+        throw new Error(
+          `La cuenta ${cleanEmail} ya está registrada en Firebase Authentication. Desde el navegador otro administrador no puede sobrescribir una clave existente: el titular debe cambiarla desde su sesión («Clave»), o puedes eliminar ese usuario en Firebase Console → Authentication → Users y volver a guardarlo aquí.`
+        );
+      }
+      throw new Error(
+        `La cuenta ${cleanEmail} ya existe en Firebase Authentication. Otro administrador no puede sobrescribir directamente su clave desde la web: usa el botón «Enviar email de restablecimiento» o pídele al titular que la cambie desde su sesión («Clave»).`
+      );
+    }
+    if (code === 'auth/invalid-email') {
+      throw new Error('El formato del correo electrónico no es válido para Firebase Authentication.');
+    }
+    if (code === 'auth/weak-password') {
+      throw new Error('La contraseña debe tener al menos 6 caracteres.');
+    }
+    throw err;
+  } finally {
+    if (secAuth) {
+      await fbSignOut(secAuth).catch(() => {});
+    }
+    if (secApp) {
+      await deleteApp(secApp).catch(() => {});
+    }
+  }
+};
+
+/**
  * Crea una nueva cuenta en Firestore (uso exclusivo de ADMIN).
+ * Si se indica contraseña (>= 6 caracteres), también provisiona la identidad en Firebase Auth.
  */
 export const crearCuenta = async (
   datos: {
@@ -548,27 +732,44 @@ export const crearCuenta = async (
   },
   adminInfo: { uid: string; nombre: string }
 ): Promise<Cuenta> => {
+  const passTrim = (datos.password || '').trim();
+  if (passTrim && passTrim.length < 6) {
+    throw new Error('La contraseña debe tener al menos 6 caracteres.');
+  }
+  if (passTrim && FIREBASE_RUNTIME_ENV.blockWrites) {
+    throw new Error(WRITE_BLOCKED_ERROR_MESSAGE);
+  }
+
   const docRef = doc(db, CUENTAS_COLLECTION, datos.uid);
   const now = new Date().toISOString();
 
   let pHash: string | undefined;
   let pSalt: string | undefined;
-  if (datos.password && datos.password.trim()) {
-    const res = await hashPassword(datos.password.trim());
+  if (passTrim) {
+    const res = await hashPassword(passTrim);
     pHash = res.hash;
     pSalt = res.salt;
   }
+
+  const cleanEmail = datos.email.toLowerCase().trim();
+  const cleanUsername = datos.username ? datos.username.trim().toLowerCase() : undefined;
+  const requiresChange =
+    datos.rol === 'ADMIN'
+      ? false
+      : passTrim && cleanUsername && passTrim.toLowerCase() !== cleanUsername
+        ? false
+        : true;
 
   const nuevaCuenta: Cuenta = {
     id: datos.uid,
     uid: datos.uid,
     personaId: datos.personaId,
-    username: datos.username ? datos.username.trim().toLowerCase() : undefined,
-    email: datos.email.toLowerCase().trim(),
+    username: cleanUsername,
+    email: cleanEmail,
     nombre: datos.nombre.trim(),
     rol: datos.rol,
     tipoServicio: datos.tipoServicio || 'GUARDIA',
-    requiereCambioCredenciales: datos.rol === 'ADMIN' ? false : true,
+    requiereCambioCredenciales: requiresChange,
     passwordHash: pHash,
     passwordSalt: pSalt,
     activo: datos.activo !== undefined ? datos.activo : true,
@@ -577,6 +778,15 @@ export const crearCuenta = async (
   };
 
   await setDoc(docRef, sanitizeCuentaForFirestore(nuevaCuenta));
+
+  if (passTrim) {
+    try {
+      await provisionarFirebaseAuthSecundario(cleanEmail, passTrim, nuevaCuenta.uid);
+    } catch (provErr) {
+      await deleteDoc(docRef).catch(() => {});
+      throw provErr;
+    }
+  }
 
   if (memoryCuentasCache) {
     const existingIdx = memoryCuentasCache.findIndex((c) => c.uid === datos.uid);
@@ -593,7 +803,7 @@ export const crearCuenta = async (
     accion: 'CREAR_CUENTA',
     personaId: datos.personaId || undefined,
     personaNombre: datos.nombre,
-    detalles: `Creación de cuenta para ${datos.nombre} (${datos.email}) con rol ${datos.rol}`,
+    detalles: `Creación de cuenta para ${datos.nombre} (${cleanEmail}) con rol ${datos.rol}`,
   });
 
   return nuevaCuenta;
@@ -617,22 +827,45 @@ export const modificarCuenta = async (
   if (!anterior) return null;
 
   const cleanNombre = datos.rol === 'ADMIN' ? datos.nombre.trim() : getApellidoUG(datos.nombre);
+  const cleanEmail = datos.email.trim().toLowerCase();
+  const cleanUsername = datos.username ? datos.username.trim().toLowerCase() : anterior.username;
+  const passTrim = (datos.password || '').trim();
+
+  if (passTrim && passTrim.length < 6) {
+    throw new Error('La contraseña debe tener al menos 6 caracteres.');
+  }
+  if (passTrim && FIREBASE_RUNTIME_ENV.blockWrites) {
+    throw new Error(WRITE_BLOCKED_ERROR_MESSAGE);
+  }
 
   let passwordHash = anterior.passwordHash;
   let passwordSalt = anterior.passwordSalt;
-  if (datos.password && datos.password.trim()) {
-    const res = await hashPassword(datos.password.trim());
+  let requiereCambioCredenciales = anterior.requiereCambioCredenciales;
+
+  if (passTrim) {
+    const currentEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+    if (currentEmail && currentEmail === cleanEmail) {
+      await actualizarCredencialesUsuario(uid, cleanUsername || '', passTrim);
+    } else {
+      await provisionarFirebaseAuthSecundario(cleanEmail, passTrim, uid);
+    }
+    const res = await hashPassword(passTrim);
     passwordHash = res.hash;
     passwordSalt = res.salt;
+    if (datos.rol === 'ADMIN' || (cleanUsername && passTrim.toLowerCase() !== cleanUsername)) {
+      requiereCambioCredenciales = false;
+    }
   }
 
   const cuentaActualizada: Cuenta = {
     ...anterior,
     nombre: cleanNombre,
-    email: datos.email.trim().toLowerCase(),
-    username: datos.username ? datos.username.trim().toLowerCase() : anterior.username,
+    email: cleanEmail,
+    username: cleanUsername,
     passwordHash,
     passwordSalt,
+    requiereCambioCredenciales:
+      datos.rol === 'ADMIN' ? false : requiereCambioCredenciales,
     rol: datos.rol,
     personaId: datos.personaId || null,
     activo: datos.activo !== undefined ? datos.activo : anterior.activo,

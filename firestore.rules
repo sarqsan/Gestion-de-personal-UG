@@ -551,7 +551,14 @@ service cloud.firestore {
         !exists(/databases/$(database)/documents/cuenta_auth_locks/$(request.resource.data.cuentaUid)) &&
         existsAfter(/databases/$(database)/documents/cuenta_auth_locks/$(request.resource.data.cuentaUid)) &&
         getAfter(/databases/$(database)/documents/cuenta_auth_locks/$(request.resource.data.cuentaUid)).data.firebaseUid == firebaseUid
-      ) || (request.auth.uid != firebaseUid && isAdmin());
+      ) || (
+        isAdmin() &&
+        request.resource.data.keys().hasOnly(['firebaseUid', 'cuentaUid', 'email', 'createdAt']) &&
+        'firebaseUid' in request.resource.data &&
+        request.resource.data.firebaseUid == firebaseUid &&
+        'cuentaUid' in request.resource.data &&
+        request.resource.data.cuentaUid is string
+      );
       allow update: if isAdmin() &&
         'firebaseUid' in request.resource.data &&
         request.resource.data.firebaseUid == firebaseUid &&
@@ -564,6 +571,13 @@ service cloud.firestore {
       allow get: if isSignedIn();
       allow list: if isAdmin();
       allow create: if isBootstrapOwnerEmail() || (
+        isAdmin() &&
+        request.resource.data.keys().hasOnly(['cuentaUid', 'firebaseUid', 'email', 'lockedAt']) &&
+        'cuentaUid' in request.resource.data &&
+        request.resource.data.cuentaUid == cuentaUid &&
+        'firebaseUid' in request.resource.data &&
+        request.resource.data.firebaseUid is string
+      ) || (
         isSignedIn() &&
         request.resource.data.keys().hasOnly(['cuentaUid', 'firebaseUid', 'email', 'lockedAt']) &&
         !exists(/databases/$(database)/documents/cuenta_auth_locks/$(cuentaUid)) &&

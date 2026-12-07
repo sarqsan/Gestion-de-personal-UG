@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { KeyRound, Lock, CheckCircle2, AlertCircle, X, Eye, EyeOff } from 'lucide-react';
+import { KeyRound, Lock, CheckCircle2, AlertCircle, X, Eye, EyeOff, Info } from 'lucide-react';
 import { useAuth } from '../../firebase/context';
+import { auth } from '../../firebase/config';
 import { actualizarCredencialesUsuario } from '../../services/cuentasService';
 
 interface CambiarPasswordModalProps {
@@ -25,6 +26,11 @@ export const CambiarPasswordModal: React.FC<CambiarPasswordModalProps> = ({ isOp
   const [success, setSuccess] = useState(false);
 
   if (!isOpen || !currentCuenta || rol !== 'ADMIN') return null;
+
+  const loginEmail = auth.currentUser?.email || currentCuenta.email || '';
+  const hasPasswordProvider = (auth.currentUser?.providerData || []).some(
+    (p) => p.providerId === 'password'
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,10 +78,16 @@ export const CambiarPasswordModal: React.FC<CambiarPasswordModalProps> = ({ isOp
       const code = err?.code || '';
       const msg = err?.message || '';
       if (code === 'auth/requires-recent-login' || msg.includes('requires-recent-login')) {
-        setNeedsReauth(true);
-        setError('Para verificar tu identidad, confirma tu contraseña actual (o vuelve a iniciar sesión con Google) para guardar la nueva clave.');
+        if (hasPasswordProvider) {
+          setNeedsReauth(true);
+          setError('Para verificar tu identidad, introduce tu contraseña actual para guardar la nueva clave.');
+        } else {
+          setError('Para vincular una contraseña a tu cuenta de Google, acepta la ventana de verificación de Google o vuelve a iniciar sesión e inténtalo de nuevo.');
+        }
       } else if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
         setError('La contraseña actual introducida no es correcta.');
+      } else if (code === 'auth/popup-blocked' || code === 'auth/popup-closed-by-user') {
+        setError('No se completó la verificación con Google. Permite las ventanas emergentes o vuelve a iniciar sesión e inténtalo de nuevo.');
       } else {
         setError(msg || 'Error al guardar la nueva contraseña.');
       }
@@ -122,13 +134,30 @@ export const CambiarPasswordModal: React.FC<CambiarPasswordModalProps> = ({ isOp
                 </div>
               )}
 
-              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300">
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 space-y-1">
                 <p className="text-[10px] uppercase font-bold text-slate-400">Cuenta activa:</p>
                 <p className="font-bold text-slate-900 dark:text-white">{currentCuenta.nombre}</p>
-                <p className="text-[11px] text-slate-500 font-mono">
-                  Identificador: {currentCuenta.username || currentCuenta.email}
+                <p className="text-[11px] text-slate-700 dark:text-slate-200">
+                  Correo de acceso (Login):{' '}
+                  <span className="font-mono font-bold text-blue-700 dark:text-blue-400">
+                    {loginEmail}
+                  </span>
                 </p>
+                {currentCuenta.username && currentCuenta.username !== loginEmail && (
+                  <p className="text-[10px] text-slate-400">
+                    Alias interno: <span className="font-mono">{currentCuenta.username}</span> (para iniciar sesión con contraseña debes escribir el correo completo arriba indicado).
+                  </p>
+                )}
               </div>
+
+              {!hasPasswordProvider && loginEmail && (
+                <div className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl text-blue-800 dark:text-blue-200 text-[11px] flex items-start gap-2 leading-relaxed">
+                  <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
+                  <span>
+                    Al guardar se vinculará esta contraseña a <strong>{loginEmail}</strong>. Cuando salgas, introduce ese correo completo y tu nueva contraseña en el acceso del portal.
+                  </span>
+                </div>
+              )}
 
               {needsReauth && (
                 <div>

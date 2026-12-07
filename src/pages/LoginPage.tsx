@@ -86,7 +86,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!identificador.trim() || !password.trim()) {
-      setError('Por favor introduce tu usuario+rol y contraseña.');
+      setError('Por favor introduce tu usuario+rol (o correo de administrador) y contraseña.');
       return;
     }
 
@@ -316,7 +316,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
 
                 <div>
                   <label className="block text-xs font-bold text-slate-300 mb-1.5">
-                    Usuario + Rol:
+                    Usuario + Rol (o Correo Admin):
                   </label>
                   <div className="relative">
                     <User className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
@@ -326,7 +326,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
                       required
                       value={identificador}
                       onChange={(e) => setIdentificador(e.target.value)}
-                      placeholder="Ej: sanchezrol1 o sanchezrol2"
+                      placeholder="Ej: sanchezrol1 o correo@gmail.com"
                       className="w-full bg-slate-950/80 border border-slate-700 rounded-xl py-2.5 pl-10 pr-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 font-medium"
                     />
                   </div>
