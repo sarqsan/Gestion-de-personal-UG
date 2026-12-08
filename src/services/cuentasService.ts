@@ -407,7 +407,7 @@ export const autenticarUsuarioPorCredenciales = async (
     return {
       success: false,
       error:
-        'Correo electrónico o contraseña incorrectos. Verifica que has escrito tu correo completo y tu contraseña actual (si entrabas con Google y aún no vinculaste clave, entra con Google y guárdala desde el botón Clave).',
+        'Correo electrónico o contraseña incorrectos. Verifica que has escrito tu correo completo y tu contraseña actual.',
     };
   }
 

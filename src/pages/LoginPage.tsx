@@ -9,10 +9,8 @@ import {
   AlertCircle,
   CheckCircle2,
   Sparkles,
-  KeyRound,
   Eye,
   EyeOff,
-  ShieldCheck,
   LogOut,
 } from 'lucide-react';
 
@@ -26,7 +24,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
     currentPersona,
     authError,
     clearAuthError,
-    loginWithGoogle,
     loginWithCredentials,
     refreshUserData,
     logout,
@@ -36,7 +33,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Paso 2: Cambio obligatorio de contraseña en primer acceso (usuario+rol bloqueado como solo lectura)
@@ -109,22 +105,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
       setError(err?.message || 'Error al iniciar sesión.');
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleGoogleLogin = async () => {
-    setGoogleLoading(true);
-    setError(null);
-    clearAuthError();
-    try {
-      const res = await loginWithGoogle();
-      if (!res.success && res.message) {
-        setError(res.message);
-      } else if (res.success && onLoginComplete) {
-        onLoginComplete();
-      }
-    } finally {
-      setGoogleLoading(false);
     }
   };
 
@@ -358,20 +338,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
                   </div>
                 </div>
 
-                <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl text-[11px] text-slate-300 leading-relaxed">
-                  <p className="font-bold text-slate-200 flex items-center gap-1.5 mb-0.5">
-                    <KeyRound className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    ¿Es tu primer acceso?
-                  </p>
-                  Introduce tu <strong>apellido + rol</strong> en minúsculas y sin espacios ni tildes tanto en usuario como en contraseña (ej:{' '}
-                  <code className="bg-slate-800 px-1 py-0.5 rounded text-amber-300 font-mono">sanchezrol1</code>
-                  ). Al entrar definirás tu contraseña personal.
-                </div>
-
                 <button
                   id="btn-login-submit"
                   type="submit"
-                  disabled={loading || googleLoading}
+                  disabled={loading}
                   className="w-full py-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 transition disabled:opacity-50 cursor-pointer"
                 >
                   {loading ? (
@@ -384,22 +354,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
                   )}
                 </button>
               </form>
-
-              <div className="pt-3 border-t border-slate-800 space-y-2">
-                <p className="text-[11px] text-slate-400 text-center">
-                  ¿Eres Administrador? No uses los campos superiores; entra directamente con tu cuenta de Google autorizada.
-                </p>
-                <button
-                  id="btn-login-google-admin"
-                  type="button"
-                  onClick={handleGoogleLogin}
-                  disabled={loading || googleLoading}
-                  className="w-full py-2.5 px-4 bg-slate-950/70 hover:bg-slate-800 border border-slate-700 rounded-xl text-xs font-bold text-slate-200 flex items-center justify-center gap-2 transition disabled:opacity-50 cursor-pointer"
-                >
-                  <ShieldCheck className="w-4 h-4 text-blue-400" />
-                  <span>{googleLoading ? 'Conectando con Google...' : 'Acceso Administración (Google)'}</span>
-                </button>
-              </div>
             </div>
           )}
         </div>
