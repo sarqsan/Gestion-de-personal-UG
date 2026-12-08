@@ -27,6 +27,11 @@ import { crearNotificacion } from './notificacionesService';
 import { getDiaSemanaUTC, generarRangoFechasPuras } from '../utils/dateUtils';
 import { esDiaEspecial } from './diasEspecialesService';
 import { obtenerPersonalEnServicioOImaginaria } from './cuadranteService';
+import {
+  readScopedTimestamp,
+  writeScopedTimestamp,
+  clearScopedCache,
+} from '../utils/cacheTimestampHelper';
 
 const PATRULLAS_COLLECTION = 'patrullas';
 const PATRULLAS_AUDIT_COLLECTION = 'patrullas_audit';
@@ -34,8 +39,9 @@ const PATRULLAS_CONFIG_COLLECTION = 'patrullas_config';
 const SECUENCIAL_DOC_ID = 'secuencial_counter';
 const STORAGE_KEY = 'patrullas_cache_v1';
 const AUDIT_STORAGE_KEY = 'patrullas_audit_cache_v1';
+const PATRULLAS_TS_CACHE_KEY = 'patrullas_ts';
 
-const PATRULLAS_CACHE_TTL_MS = 3 * 60 * 1000;
+const PATRULLAS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 // Caché en memoria L1
 let memoryPatrullasCache: Patrulla[] = [];
@@ -50,6 +56,7 @@ export const clearPatrullasCache = () => {
   memoryUltimoSecuencial = 0;
   lastPatrullasFetchTs = 0;
   inflightPatrullasPromise = null;
+  clearScopedCache(PATRULLAS_TS_CACHE_KEY);
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.removeItem(STORAGE_KEY);
@@ -91,8 +98,10 @@ export const syncImportedPatrullasState = (
     (a, b) => a.numeroSecuencial - b.numeroSecuencial
   );
   memoryUltimoSecuencial = Math.max(memoryUltimoSecuencial, nuevoUltimoSecuencial);
-  lastPatrullasFetchTs = Date.now();
+  const now = Date.now();
+  lastPatrullasFetchTs = now;
   saveLocalStorage();
+  writeScopedTimestamp(PATRULLAS_TS_CACHE_KEY, now);
   notificarCambioPatrullas();
 };
 
@@ -527,10 +536,15 @@ export const getPatrullas = async (filtro?: {
   estado?: EstadoPatrulla;
   forceRefresh?: boolean;
 }): Promise<Patrulla[]> => {
+  if (memoryPatrullasCache.length === 0) {
+    loadLocalStorage();
+  }
+  const persistedTs = readScopedTimestamp(PATRULLAS_TS_CACHE_KEY);
+  const effectiveTs = Math.max(lastPatrullasFetchTs, persistedTs);
   const shouldFetch =
-    filtro?.forceRefresh ||
-    Date.now() - lastPatrullasFetchTs >= PATRULLAS_CACHE_TTL_MS ||
-    lastPatrullasFetchTs === 0;
+    Boolean(filtro?.forceRefresh) ||
+    effectiveTs === 0 ||
+    Date.now() - effectiveTs >= PATRULLAS_CACHE_TTL_MS;
 
   if (shouldFetch) {
     if (!inflightPatrullasPromise) {
@@ -548,9 +562,11 @@ export const getPatrullas = async (filtro?: {
             items.length > 0 ||
             (!snap.metadata.fromCache && FIREBASE_RUNTIME_ENV.envType !== 'NODE_TSX_TEST')
           ) {
+            const now = Date.now();
             memoryPatrullasCache = items;
-            lastPatrullasFetchTs = Date.now();
+            lastPatrullasFetchTs = now;
             saveLocalStorage();
+            writeScopedTimestamp(PATRULLAS_TS_CACHE_KEY, now);
           }
         } catch (err: any) {
           if (err?.code === 'resource-exhausted') {

@@ -26,17 +26,38 @@ import {
 import { registrarImaginariaActivadaUS } from './compensacionImaginariasUSService';
 import { getPersonas } from './personasService';
 import { getRolUG, getApellidoUG } from '../utils/ugNomenclatura';
+import {
+  readScopedTimestampMap,
+  writeScopedTimestampMap,
+  clearScopedCache,
+} from '../utils/cacheTimestampHelper';
 
 const INCIDENCIAS_COLLECTION = 'incidencias_ausencia';
 const INCIDENCIAS_STORAGE_KEY = 'incidencias_ausencia_cache_v2';
-const INCIDENCIAS_CACHE_TTL_MS = 2 * 60 * 1000;
+const INCIDENCIAS_TS_CACHE_KEY = 'incidencias_ts';
+const INCIDENCIAS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 // Caché en memoria para entorno de desarrollo / fallback
 let memoryIncidenciasCache: IncidenciaAusencia[] = [];
 const lastIncidenciasFetchTsByScope = new Map<string, number>();
 const inflightIncidenciasPromises = new Map<string, Promise<IncidenciaAusencia[]>>();
 
+export const clearIncidenciasCache = () => {
+  memoryIncidenciasCache = [];
+  lastIncidenciasFetchTsByScope.clear();
+  inflightIncidenciasPromises.clear();
+  clearScopedCache(INCIDENCIAS_TS_CACHE_KEY);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(INCIDENCIAS_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+};
+
 const loadIncidenciasLocalCache = () => {
+  if (typeof localStorage === 'undefined') return;
   try {
     const rawI = localStorage.getItem(INCIDENCIAS_STORAGE_KEY);
     if (rawI) {
@@ -51,6 +72,7 @@ const loadIncidenciasLocalCache = () => {
 };
 
 const saveIncidenciasLocalCache = () => {
+  if (typeof localStorage === 'undefined') return;
   try {
     localStorage.setItem(INCIDENCIAS_STORAGE_KEY, JSON.stringify(memoryIncidenciasCache));
   } catch (e) {
@@ -413,9 +435,15 @@ export const getIncidenciasAusencia = async (
       .filter((i) => !cuadranteId || i.cuadranteId === cuadranteId)
       .sort((a, b) => new Date(b.fechaComunicacion).getTime() - new Date(a.fechaComunicacion).getTime());
 
+  const persistedTsMap = readScopedTimestampMap(INCIDENCIAS_TS_CACHE_KEY);
   const lastScopeTs = lastIncidenciasFetchTsByScope.get(scopeKey) || 0;
   const lastAllTs = lastIncidenciasFetchTsByScope.get('ALL') || 0;
-  const effectiveTs = Math.max(lastScopeTs, lastAllTs);
+  const effectiveTs = Math.max(
+    lastScopeTs,
+    lastAllTs,
+    persistedTsMap[scopeKey] || 0,
+    persistedTsMap['ALL'] || 0
+  );
 
   if (!forceRefresh && effectiveTs > 0 && Date.now() - effectiveTs < INCIDENCIAS_CACHE_TTL_MS) {
     return filterAndSort(memoryIncidenciasCache);
@@ -450,7 +478,12 @@ export const getIncidenciasAusencia = async (
         memoryIncidenciasCache = Array.from(mergedMap.values());
         saveIncidenciasLocalCache();
       }
-      lastIncidenciasFetchTsByScope.set(scopeKey, Date.now());
+      const now = Date.now();
+      lastIncidenciasFetchTsByScope.set(scopeKey, now);
+      writeScopedTimestampMap(INCIDENCIAS_TS_CACHE_KEY, {
+        ...readScopedTimestampMap(INCIDENCIAS_TS_CACHE_KEY),
+        [scopeKey]: now,
+      });
     } catch (err: any) {
       console.warn('Lectura de incidencias de Firestore diferida:', err.message || err);
     } finally {

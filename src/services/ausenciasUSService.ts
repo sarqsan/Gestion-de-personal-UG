@@ -23,23 +23,33 @@ import {
   orderBy,
   where,
   writeBatch,
+  limit,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import {
+  readScopedTimestampMap,
+  writeScopedTimestampMap,
+  clearScopedCache,
+} from '../utils/cacheTimestampHelper';
 
 export { expandirRangoFechas };
 
 const AUSENCIAS_US_STORAGE_KEY = 'solicitudes_ausencias_us_cache_v1';
 const AUSENCIAS_US_COLLECTION = 'ausencias_us';
-const AUSENCIAS_US_TTL_MS = 30 * 1000;
+const AUSENCIAS_US_TTL_MS = 3 * 60 * 1000;
+const AUSENCIAS_US_TS_KEY = 'ausencias_us_ts';
 
 let memoryAusenciasUS: SolicitudAusenciaUS[] = [];
 const lastAusenciasFetchTsByScope = new Map<string, number>();
 const inflightAusenciasPromises = new Map<string, Promise<SolicitudAusenciaUS[]>>();
+let autoRecoveryCheckedThisSession = false;
 
 export const clearAusenciasUSCache = () => {
   memoryAusenciasUS = [];
   lastAusenciasFetchTsByScope.clear();
   inflightAusenciasPromises.clear();
+  autoRecoveryCheckedThisSession = false;
+  clearScopedCache(AUSENCIAS_US_TS_KEY);
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.removeItem(AUSENCIAS_US_STORAGE_KEY);
@@ -325,7 +335,9 @@ export const PERMISOS_HISTORICOS_US: {
  * Restaura el historial, recalcula días computables y no computables,
  * actualiza la memoria, el almacenamiento local y persiste en Firestore.
  */
-export const reconstruirAusenciasUSDesdeCuadrantes = async (): Promise<SolicitudAusenciaUS[]> => {
+export const reconstruirAusenciasUSDesdeCuadrantes = async (options?: {
+  includeAuditLogs?: boolean;
+}): Promise<SolicitudAusenciaUS[]> => {
   const recuperadasMap = new Map<string, SolicitudAusenciaUS>();
 
   // 1. Cargar catálogo de asignaciones históricas U.S. (incluye Diciembre)
@@ -477,15 +489,18 @@ export const reconstruirAusenciasUSDesdeCuadrantes = async (): Promise<Solicitud
     console.warn('Aviso recuperando ausencias desde cuadrantes:', errCuadrantes);
   }
 
-  // 3. Escanear registros de auditoría inmutables (auditLogs)
-  try {
-    const auditSnap = await getDocs(collection(db, 'auditLogs'));
-    const logs = auditSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-    logs.sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || ''));
+  // 3. Escanear registros de auditoría inmutables (solo cuando se solicita recuperación manual explícita)
+  if (options?.includeAuditLogs) {
+    try {
+      const auditSnap = await getDocs(
+        query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(200))
+      );
+      const logs = auditSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      logs.sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || ''));
 
-    for (const l of logs) {
-      const det = l.detalles || '';
-      const acc = l.accion || '';
+      for (const l of logs) {
+        const det = l.detalles || '';
+        const acc = l.accion || '';
 
       // Ignorar mocks sintéticos de pruebas
       if (
@@ -556,11 +571,12 @@ export const reconstruirAusenciasUSDesdeCuadrantes = async (): Promise<Solicitud
           documentoJustificativoEntregado: true,
         };
 
-        recuperadasMap.set(solAudit.id, solAudit);
+          recuperadasMap.set(solAudit.id, solAudit);
+        }
       }
+    } catch (errAudit) {
+      // Si no hay acceso a auditLogs, el paso 1 y 2 ya garantizan la reconstrucción
     }
-  } catch (errAudit) {
-    // Si no hay acceso a auditLogs, el paso 1 y 2 ya garantizan la reconstrucción
   }
 
   // 4. Escanear respaldos en localStorage ('app_cached_respaldos_v1')
@@ -628,10 +644,18 @@ export const getSolicitudesAusenciaUS = async (
   const filterByPersona = (list: SolicitudAusenciaUS[]) =>
     personaId ? list.filter((s) => s.personaId === personaId) : list;
 
-  const lastTs = lastAusenciasFetchTsByScope.get(scopeKey) || 0;
+  loadAusenciasCache();
+  const persistedTsMap = readScopedTimestampMap(AUSENCIAS_US_TS_KEY);
+  const lastTs = Math.max(
+    lastAusenciasFetchTsByScope.get(scopeKey) || 0,
+    persistedTsMap[scopeKey] || 0,
+    lastAusenciasFetchTsByScope.get('ALL') || 0,
+    persistedTsMap.ALL || 0
+  );
   if (
     !forceRefresh &&
     memoryAusenciasUS.length > 0 &&
+    lastTs > 0 &&
     Date.now() - lastTs < AUSENCIAS_US_TTL_MS
   ) {
     return filterByPersona(memoryAusenciasUS);
@@ -647,7 +671,9 @@ export const getSolicitudesAusenciaUS = async (
     let firestoreItems: SolicitudAusenciaUS[] = [];
     try {
       const colRef = collection(db, AUSENCIAS_US_COLLECTION);
-      const q = personaId ? query(colRef, where('personaId', '==', personaId)) : colRef;
+      const q = personaId
+        ? query(colRef, where('personaId', '==', personaId), limit(150))
+        : query(colRef, orderBy('fechaSolicitud', 'desc'), limit(250));
       const snap = await getDocs(q);
       snap.forEach((d) => {
         const it = d.data() as SolicitudAusenciaUS;
@@ -673,8 +699,9 @@ export const getSolicitudesAusenciaUS = async (
     );
 
     let baseRecuperadas: SolicitudAusenciaUS[] = [];
-    if (!personaId && (firestoreItems.length < 5 || cached.length < 5)) {
-      baseRecuperadas = await reconstruirAusenciasUSDesdeCuadrantes();
+    if (!personaId && !autoRecoveryCheckedThisSession && firestoreItems.length < 5 && cached.length < 5) {
+      autoRecoveryCheckedThisSession = true;
+      baseRecuperadas = await reconstruirAusenciasUSDesdeCuadrantes({ includeAuditLogs: false });
     }
 
     const mergedMap = new Map<string, SolicitudAusenciaUS>();
@@ -685,7 +712,10 @@ export const getSolicitudesAusenciaUS = async (
     memoryAusenciasUS = Array.from(mergedMap.values()).sort((a, b) =>
       b.fechaInicio.localeCompare(a.fechaInicio)
     );
-    lastAusenciasFetchTsByScope.set(scopeKey, Date.now());
+    const now = Date.now();
+    lastAusenciasFetchTsByScope.set(scopeKey, now);
+    const nextTsMap = { ...readScopedTimestampMap(AUSENCIAS_US_TS_KEY), [scopeKey]: now };
+    writeScopedTimestampMap(AUSENCIAS_US_TS_KEY, nextTsMap);
     saveAusenciasCache();
     return memoryAusenciasUS;
   })();
@@ -1258,8 +1288,8 @@ export const subscribeSolicitudesAusenciaUS = (
   try {
     const colRef = collection(db, AUSENCIAS_US_COLLECTION);
     const q = personaId
-      ? query(colRef, where('personaId', '==', personaId))
-      : query(colRef, orderBy('fechaSolicitud', 'desc'));
+      ? query(colRef, where('personaId', '==', personaId), limit(150))
+      : query(colRef, orderBy('fechaSolicitud', 'desc'), limit(250));
 
     const unsubscribe = onSnapshot(
       q,
@@ -1286,29 +1316,18 @@ export const subscribeSolicitudesAusenciaUS = (
         cached.forEach((s) => mergedMap.set(s.id, s));
         validFirestoreItems.forEach((s) => mergedMap.set(s.id, s));
 
-        if (!personaId && mergedMap.size < 5) {
-          reconstruirAusenciasUSDesdeCuadrantes()
-            .then((recuperadas) => {
-              recuperadas.forEach((s) => mergedMap.set(s.id, s));
-              memoryAusenciasUS = Array.from(mergedMap.values()).sort((a, b) =>
-                b.fechaInicio.localeCompare(a.fechaInicio)
-              );
-              saveAusenciasCache();
-              callback(filterByPersona([...memoryAusenciasUS]));
-            })
-            .catch(() => {
-              memoryAusenciasUS = Array.from(mergedMap.values()).sort((a, b) =>
-                b.fechaInicio.localeCompare(a.fechaInicio)
-              );
-              callback(filterByPersona([...memoryAusenciasUS]));
-            });
-        } else {
-          memoryAusenciasUS = Array.from(mergedMap.values()).sort((a, b) =>
-            b.fechaInicio.localeCompare(a.fechaInicio)
-          );
-          saveAusenciasCache();
-          callback(filterByPersona([...memoryAusenciasUS]));
-        }
+        memoryAusenciasUS = Array.from(mergedMap.values()).sort((a, b) =>
+          b.fechaInicio.localeCompare(a.fechaInicio)
+        );
+        const scopeKey = personaId || 'ALL';
+        const now = Date.now();
+        lastAusenciasFetchTsByScope.set(scopeKey, now);
+        writeScopedTimestampMap(AUSENCIAS_US_TS_KEY, {
+          ...readScopedTimestampMap(AUSENCIAS_US_TS_KEY),
+          [scopeKey]: now,
+        });
+        saveAusenciasCache();
+        callback(filterByPersona([...memoryAusenciasUS]));
       },
       (error) => {
         console.warn('onSnapshot ausencias_us error, usando caché local:', error);

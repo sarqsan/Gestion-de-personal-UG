@@ -21,10 +21,18 @@ import {
   asegurarCuentasParaPersonas,
 } from './cuentasService';
 import { propagarCambioPersonaEnCuadrantes, eliminarPersonaDeCuadrantes } from './cuadranteService';
+import {
+  readScopedCache,
+  writeScopedCache,
+  clearScopedCache,
+} from '../utils/cacheTimestampHelper';
 
 const PERSONAS_COLLECTION = 'personas';
 const DIRECTORIO_OPERATIVO_COLLECTION = 'directorio_operativo';
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const PERSONAS_ADMIN_CACHE_KEY = 'personas_admin';
+const DIRECTORIO_CACHE_PREFIX = 'directorio_';
+const PERSONA_BY_ID_CACHE_PREFIX = 'persona_';
 
 let memoryPersonasCache: Persona[] | null = null;
 let lastPersonasFetchTs = 0;
@@ -32,6 +40,7 @@ let inflightPersonasPromise: Promise<Persona[]> | null = null;
 
 let memoryDirectorioCache: Map<string, { data: Persona[]; ts: number }> = new Map();
 let inflightDirectorioPromises: Map<string, Promise<Persona[]>> = new Map();
+let memoryPersonaByIdCache: Map<string, { data: Persona; ts: number }> = new Map();
 
 export const clearPersonasCache = () => {
   memoryPersonasCache = null;
@@ -39,6 +48,10 @@ export const clearPersonasCache = () => {
   inflightPersonasPromise = null;
   memoryDirectorioCache.clear();
   inflightDirectorioPromises.clear();
+  memoryPersonaByIdCache.clear();
+  clearScopedCache(PERSONAS_ADMIN_CACHE_KEY);
+  clearScopedCache(DIRECTORIO_CACHE_PREFIX);
+  clearScopedCache(PERSONA_BY_ID_CACHE_PREFIX);
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.removeItem('app_cached_personas');
@@ -49,7 +62,7 @@ export const clearPersonasCache = () => {
   }
 };
 
-export const guardarPersonasMemoriaYLocal = (nuevasPersonas: Persona[], _isAdminContext: boolean = true) => {
+export const guardarPersonasMemoriaYLocal = (nuevasPersonas: Persona[], isAdminContext: boolean = true) => {
   const current = memoryPersonasCache || [];
   const map = new Map<string, Persona>();
   current.forEach((p) => {
@@ -66,6 +79,9 @@ export const guardarPersonasMemoriaYLocal = (nuevasPersonas: Persona[], _isAdmin
     tipoServicio: p.tipoServicio || (p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA'),
   }));
   lastPersonasFetchTs = Date.now();
+  if (isAdminContext && memoryPersonasCache.length > 0) {
+    writeScopedCache(PERSONAS_ADMIN_CACHE_KEY, memoryPersonasCache);
+  }
 };
 
 export const setMemoryPersonasCache = (personas: Persona[]) => {
@@ -161,10 +177,17 @@ export const getPersonasPublicas = async (
 
   const scopeKey = tipoServicio || 'ALL';
   const cached = memoryDirectorioCache.get(scopeKey);
+  const scopedCachedDir =
+    !cached || Date.now() - cached.ts >= CACHE_TTL_MS || cached.data.length === 0
+      ? readScopedCache<Persona[]>(`${DIRECTORIO_CACHE_PREFIX}${scopeKey}`, CACHE_TTL_MS)
+      : null;
   let directorio: Persona[] = [];
 
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS && cached.data.length > 0) {
     directorio = cached.data;
+  } else if (scopedCachedDir && scopedCachedDir.length > 0) {
+    directorio = scopedCachedDir;
+    memoryDirectorioCache.set(scopeKey, { data: scopedCachedDir, ts: Date.now() });
   } else if (inflightDirectorioPromises.has(scopeKey)) {
     directorio = await inflightDirectorioPromises.get(scopeKey)!;
   } else {
@@ -200,6 +223,9 @@ export const getPersonasPublicas = async (
         });
 
         memoryDirectorioCache.set(scopeKey, { data: list, ts: Date.now() });
+        if (list.length > 0) {
+          writeScopedCache(`${DIRECTORIO_CACHE_PREFIX}${scopeKey}`, list);
+        }
         return list;
       } catch (err: any) {
         if (err?.code === 'resource-exhausted') {
@@ -278,6 +304,15 @@ export const getPersonas = async (options?: {
     return filterAndSort(memoryPersonasCache);
   }
 
+  if (!options?.forceRefresh) {
+    const scopedPersonas = readScopedCache<Persona[]>(PERSONAS_ADMIN_CACHE_KEY, CACHE_TTL_MS);
+    if (scopedPersonas && scopedPersonas.length > 0) {
+      memoryPersonasCache = scopedPersonas;
+      lastPersonasFetchTs = Date.now();
+      return filterAndSort(memoryPersonasCache);
+    }
+  }
+
   if (inflightPersonasPromise && !options?.forceRefresh) {
     const all = await inflightPersonasPromise;
     return filterAndSort(all);
@@ -322,19 +357,48 @@ export const getPersonas = async (options?: {
   return filterAndSort(personas);
 };
 
-export const getPersonaById = async (id: string): Promise<Persona | null> => {
+export const getPersonaById = async (
+  id: string,
+  forceRefresh: boolean = false
+): Promise<Persona | null> => {
   if (!id) return null;
+
+  if (!forceRefresh) {
+    if (
+      memoryPersonasCache &&
+      memoryPersonasCache.length > 0 &&
+      Date.now() - lastPersonasFetchTs < CACHE_TTL_MS
+    ) {
+      const hit = memoryPersonasCache.find((p) => p.id === id);
+      if (hit) return hit;
+    }
+
+    const memHit = memoryPersonaByIdCache.get(id);
+    if (memHit && Date.now() - memHit.ts < CACHE_TTL_MS) {
+      return memHit.data;
+    }
+
+    const scopedHit = readScopedCache<Persona>(`${PERSONA_BY_ID_CACHE_PREFIX}${id}`, CACHE_TTL_MS);
+    if (scopedHit) {
+      memoryPersonaByIdCache.set(id, { data: scopedHit, ts: Date.now() });
+      return scopedHit;
+    }
+  }
+
   try {
     const docRef = doc(db, PERSONAS_COLLECTION, id);
     const docSnap = await getDoc(docRef);
     if (docSnap.exists()) {
       const data = docSnap.data() as Omit<Persona, 'id'>;
-      return {
+      const persona: Persona = {
         id: docSnap.id,
         ...data,
         grupo: data.grupo || (data.tipoServicio === 'US' ? 'US_SEGURIDAD' : 'U.G.'),
         tipoServicio: data.tipoServicio || (data.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA'),
       };
+      memoryPersonaByIdCache.set(id, { data: persona, ts: Date.now() });
+      writeScopedCache(`${PERSONA_BY_ID_CACHE_PREFIX}${id}`, persona);
+      return persona;
     }
   } catch (error) {
     console.warn('Error leyendo persona de Firestore:', error);
@@ -384,6 +448,10 @@ export const crearPersona = async (
   const local = getSandboxPersonas();
   local.unshift(nuevaPersona);
   guardarPersonasMemoriaYLocal(local, true);
+  memoryPersonaByIdCache.set(nuevaPersona.id, { data: nuevaPersona, ts: Date.now() });
+  writeScopedCache(`${PERSONA_BY_ID_CACHE_PREFIX}${nuevaPersona.id}`, nuevaPersona);
+  memoryDirectorioCache.clear();
+  clearScopedCache(DIRECTORIO_CACHE_PREFIX);
 
   try {
     await asegurarCuentasParaPersonas([nuevaPersona], false);
@@ -437,6 +505,10 @@ export const actualizarPersona = async (
     local[index] = personaActualizada;
     guardarPersonasMemoriaYLocal(local, true);
   }
+  memoryPersonaByIdCache.set(id, { data: personaActualizada, ts: Date.now() });
+  writeScopedCache(`${PERSONA_BY_ID_CACHE_PREFIX}${id}`, personaActualizada);
+  memoryDirectorioCache.clear();
+  clearScopedCache(DIRECTORIO_CACHE_PREFIX);
 
   const cambios: { campo: string; anterior: any; nuevo: any }[] = [];
   if (anterior) {
@@ -491,6 +563,10 @@ export const eliminarPersona = async (
     local.splice(index, 1);
     guardarPersonasMemoriaYLocal(local, true);
   }
+  memoryPersonaByIdCache.delete(id);
+  clearScopedCache(`${PERSONA_BY_ID_CACHE_PREFIX}${id}`);
+  memoryDirectorioCache.clear();
+  clearScopedCache(DIRECTORIO_CACHE_PREFIX);
 
   try {
     await deleteDoc(doc(db, PERSONAS_COLLECTION, id));
@@ -548,6 +624,10 @@ export const toggleEstadoPersona = async (
     local[index] = actualizada;
     guardarPersonasMemoriaYLocal(local, true);
   }
+  memoryPersonaByIdCache.set(id, { data: actualizada, ts: Date.now() });
+  writeScopedCache(`${PERSONA_BY_ID_CACHE_PREFIX}${id}`, actualizada);
+  memoryDirectorioCache.clear();
+  clearScopedCache(DIRECTORIO_CACHE_PREFIX);
 
   try {
     const docRef = doc(db, PERSONAS_COLLECTION, id);

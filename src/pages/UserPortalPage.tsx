@@ -168,15 +168,17 @@ export const UserPortalPage: React.FC = () => {
   }, [personas, cuadrantesConfirmados, currentPersona?.id, maskOpts, userTipoServicio]);
 
   // Cargar datos (Soporte Dual Cuadrante: En Vigor + Siguiente; históricos bajo demanda)
-  const cargarDatos = async (optionsOrEvent?: { skipRealtimeCollections?: boolean } | unknown) => {
-    const skipRealtime = Boolean(
-      optionsOrEvent &&
-        typeof optionsOrEvent === 'object' &&
-        'skipRealtimeCollections' in (optionsOrEvent as Record<string, unknown>) &&
-        (optionsOrEvent as { skipRealtimeCollections?: boolean }).skipRealtimeCollections
-    );
+  const cargarDatos = async (
+    optionsOrEvent?: { skipRealtimeCollections?: boolean; forceRefresh?: boolean } | unknown
+  ) => {
+    const opts =
+      optionsOrEvent && typeof optionsOrEvent === 'object'
+        ? (optionsOrEvent as { skipRealtimeCollections?: boolean; forceRefresh?: boolean })
+        : {};
+    const skipRealtime = Boolean(opts.skipRealtimeCollections);
+    const forceRefresh = Boolean(opts.forceRefresh);
     try {
-      const cuadrantes = await getCuadrantes({ tipoServicio: userTipoServicio });
+      const cuadrantes = await getCuadrantes({ tipoServicio: userTipoServicio, forceRefresh });
       const confirmados = cuadrantes
         .filter((c) => c.estado === 'CONFIRMADO' || c.estado === 'SIMULACION')
         .sort((a, b) => (a.fechaInicio || '').localeCompare(b.fechaInicio || ''));
@@ -250,14 +252,14 @@ export const UserPortalPage: React.FC = () => {
           : srvsRaw.map((s) => ({ ...s, cuadranteId: c.id, cuadranteNombre: c.nombre }));
 
       for (const c of cuadrantesACargar) {
-        const srvsRaw = await getServiciosByCuadranteId(c.id);
+        const srvsRaw = await getServiciosByCuadranteId(c.id, forceRefresh);
         const srvs = mapServiciosCuadrante(c, srvsRaw);
         srvMap[c.id] = srvs;
         todosServicios = todosServicios.concat(srvs);
 
         if (userTipoServicio !== 'US') {
           try {
-            const incs = await getIncidenciasAusencia(c.id);
+            const incs = await getIncidenciasAusencia(c.id, forceRefresh);
             todasIncidencias = todasIncidencias.concat(incs);
           } catch {
             // Ignorar si no hay incidencias
@@ -272,21 +274,21 @@ export const UserPortalPage: React.FC = () => {
       setIncidencias(todasIncidencias);
 
       if (!skipRealtime) {
-        const sols = await getSolicitudesCambio(undefined, userTipoServicio, false, currentPersona?.id);
+        const sols = await getSolicitudesCambio(undefined, userTipoServicio, forceRefresh, currentPersona?.id);
         setSolicitudes(sols);
 
         if (userTipoServicio === 'US') {
-          const ausUS = await getSolicitudesAusenciaUS(false, currentPersona?.id);
+          const ausUS = await getSolicitudesAusenciaUS(forceRefresh, currentPersona?.id);
           setSolicitudesAusenciaUS(ausUS);
         }
 
-        const notifs = await getNotificaciones(currentPersona?.id, currentCuenta?.uid, false);
+        const notifs = await getNotificaciones(currentPersona?.id, currentCuenta?.uid, forceRefresh);
         setNotificaciones(notifs);
       }
 
       if (userTipoServicio !== 'US') {
         try {
-          const todasPats = await getPatrullas();
+          const todasPats = await getPatrullas({ forceRefresh });
           setTodasLasPatrullas(todasPats);
           if (currentPersona?.id) {
             setMisPatrullas(
@@ -829,7 +831,7 @@ export const UserPortalPage: React.FC = () => {
       imaginariaPersona: currentPersona,
     });
     alert(res.message);
-    cargarDatos();
+    cargarDatos({ forceRefresh: true });
   };
 
   // Aceptar contraoferta propuesta por el compañero
@@ -841,7 +843,7 @@ export const UserPortalPage: React.FC = () => {
       personaInfo: { id: currentPersona.id, nombre: currentPersona.nombre },
     });
     alert(res.message);
-    cargarDatos();
+    cargarDatos({ forceRefresh: true });
   };
 
   // Salir de la vista previa y volver al panel de administrador
@@ -2243,7 +2245,7 @@ export const UserPortalPage: React.FC = () => {
                     El sistema está preparando el calendario de servicios y guardias para tu grupo operativo.
                   </p>
                   <button
-                    onClick={cargarDatos}
+                    onClick={() => cargarDatos({ forceRefresh: true })}
                     className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl transition cursor-pointer shadow-md"
                   >
                     <RefreshCw className="w-4 h-4" />
@@ -2335,7 +2337,7 @@ export const UserPortalPage: React.FC = () => {
                     El sistema está preparando la matriz completa de turnos en formato Excel para tu unidad.
                   </p>
                   <button
-                    onClick={cargarDatos}
+                    onClick={() => cargarDatos({ forceRefresh: true })}
                     className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition cursor-pointer shadow-md"
                   >
                     <RefreshCw className="w-4 h-4" />
@@ -2565,7 +2567,7 @@ export const UserPortalPage: React.FC = () => {
             preselectedSlotTipo={preselectedSlotTipo}
             preselectedPatrullaId={preselectedPatrullaId}
             isAdmin={false}
-            onSuccess={cargarDatos}
+            onSuccess={() => cargarDatos({ forceRefresh: true })}
           />
         )}
 
@@ -2577,7 +2579,7 @@ export const UserPortalPage: React.FC = () => {
             currentPersona={currentPersona}
             personas={personasResueltas}
             servicios={servicios}
-            onSuccess={cargarDatos}
+            onSuccess={() => cargarDatos({ forceRefresh: true })}
           />
         )}
 
@@ -2587,7 +2589,7 @@ export const UserPortalPage: React.FC = () => {
             totalMiembrosUS={personasResueltas.filter((p) => p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD').length || 16}
             isAdmin={false}
             onClose={() => setIsAusenciaUSModalOpen(false)}
-            onSuccess={cargarDatos}
+            onSuccess={() => cargarDatos({ forceRefresh: true })}
           />
         )}
 
@@ -2628,7 +2630,7 @@ export const UserPortalPage: React.FC = () => {
             currentPersona={currentPersona}
             servicios={servicios}
             isAdmin={false}
-            onSuccess={cargarDatos}
+            onSuccess={() => cargarDatos({ forceRefresh: true })}
           />
         )}
 

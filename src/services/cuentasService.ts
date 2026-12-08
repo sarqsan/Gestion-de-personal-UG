@@ -35,10 +35,16 @@ import { registrarAuditLog } from './auditService';
 import { normalizarApellidoParaLogin, getRolSuffixParaLogin } from '../utils/credencialesHelper';
 import { getApellidoUG } from '../utils/ugNomenclatura';
 import { hashPassword } from '../utils/cryptoHelper';
+import {
+  readScopedCache,
+  writeScopedCache,
+  clearScopedCache,
+} from '../utils/cacheTimestampHelper';
 
 const CUENTAS_COLLECTION = 'cuentas';
 const AUTH_LINKS_COLLECTION = 'auth_links';
 const CUENTA_LOCKS_COLLECTION = 'cuenta_auth_locks';
+const CUENTAS_ADMIN_CACHE_KEY = 'cuentas_admin';
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 export const OWNER_ADMIN_EMAIL = 'sarqsan2@gmail.com';
@@ -57,6 +63,7 @@ export const clearCuentasCache = () => {
   memoryCuentasCache = null;
   lastCuentasFetchTs = 0;
   inflightCuentasPromise = null;
+  clearScopedCache(CUENTAS_ADMIN_CACHE_KEY);
 };
 
 export const buildUsuarioPortalCredentials = (nombre: string, empleo: string) => {
@@ -127,6 +134,15 @@ export const getCuentas = async (forceRefresh: boolean = false): Promise<Cuenta[
     return memoryCuentasCache;
   }
 
+  if (!forceRefresh) {
+    const scopedCuentas = readScopedCache<Cuenta[]>(CUENTAS_ADMIN_CACHE_KEY, CACHE_TTL_MS);
+    if (scopedCuentas && scopedCuentas.length > 0) {
+      memoryCuentasCache = scopedCuentas;
+      lastCuentasFetchTs = Date.now();
+      return memoryCuentasCache;
+    }
+  }
+
   if (inflightCuentasPromise && !forceRefresh) {
     return inflightCuentasPromise;
   }
@@ -140,6 +156,9 @@ export const getCuentas = async (forceRefresh: boolean = false): Promise<Cuenta[
       });
       memoryCuentasCache = cuentas;
       lastCuentasFetchTs = Date.now();
+      if (cuentas.length > 0) {
+        writeScopedCache(CUENTAS_ADMIN_CACHE_KEY, cuentas);
+      }
       return cuentas;
     } catch (error: any) {
       if (error?.code === 'resource-exhausted') {
@@ -808,6 +827,7 @@ export const crearCuenta = async (
     } else {
       memoryCuentasCache.push(nuevaCuenta);
     }
+    writeScopedCache(CUENTAS_ADMIN_CACHE_KEY, memoryCuentasCache);
   }
 
   await registrarAuditLog({
@@ -908,6 +928,7 @@ export const modificarCuenta = async (
     const idx = memoryCuentasCache.findIndex((c) => c.uid === uid || c.id === uid);
     if (idx >= 0) {
       memoryCuentasCache[idx] = cuentaActualizada;
+      writeScopedCache(CUENTAS_ADMIN_CACHE_KEY, memoryCuentasCache);
     }
   }
 
@@ -941,6 +962,7 @@ export const eliminarCuenta = async (
 
   if (memoryCuentasCache) {
     memoryCuentasCache = memoryCuentasCache.filter((c) => c.uid !== uid && c.id !== uid);
+    writeScopedCache(CUENTAS_ADMIN_CACHE_KEY, memoryCuentasCache);
   }
 
   await registrarAuditLog({
@@ -970,6 +992,7 @@ export const toggleEstadoCuenta = async (
     const idx = memoryCuentasCache.findIndex((c) => c.uid === uid || c.id === uid);
     if (idx >= 0) {
       memoryCuentasCache[idx] = { ...memoryCuentasCache[idx], activo: nuevoEstado };
+      writeScopedCache(CUENTAS_ADMIN_CACHE_KEY, memoryCuentasCache);
     }
   }
 
@@ -1160,6 +1183,9 @@ export const asegurarCuentasParaPersonas = async (
 
   memoryCuentasCache = cuentasActualizadas;
   lastCuentasFetchTs = Date.now();
+  if (cuentasActualizadas.length > 0) {
+    writeScopedCache(CUENTAS_ADMIN_CACHE_KEY, cuentasActualizadas);
+  }
   return cuentasActualizadas;
 };
 
@@ -1245,6 +1271,8 @@ export const restablecerPrimerAccesoGlobal = async (
   }
 
   memoryCuentasCache = null;
+  lastCuentasFetchTs = 0;
+  clearScopedCache(CUENTAS_ADMIN_CACHE_KEY);
 
   await registrarAuditLog({
     adminUid: adminInfo.uid,
@@ -1325,6 +1353,7 @@ export const asignarPasswordCuentaAdmin = async (
     const idx = memoryCuentasCache.findIndex((c) => c.uid === uid || c.id === uid);
     if (idx >= 0) {
       memoryCuentasCache[idx] = actualizada;
+      writeScopedCache(CUENTAS_ADMIN_CACHE_KEY, memoryCuentasCache);
     }
   }
 
@@ -1435,6 +1464,7 @@ export const restablecerPrimerAccesoIndividual = async (
     const idx = memoryCuentasCache.findIndex((c) => c.uid === uid || c.id === uid);
     if (idx >= 0) {
       memoryCuentasCache[idx] = actualizada;
+      writeScopedCache(CUENTAS_ADMIN_CACHE_KEY, memoryCuentasCache);
     }
   }
 

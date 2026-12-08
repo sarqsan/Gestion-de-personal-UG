@@ -42,10 +42,17 @@ import {
   ResumenComparacionConservacion,
 } from './cuadranteComparisonService';
 import { getDaysDiff, addDaysToDateStr } from '../utils/dateUtils';
+import {
+  readScopedTimestampMap,
+  writeScopedTimestampMap,
+  clearScopedCache,
+} from '../utils/cacheTimestampHelper';
 
 const CUADRANTES_COLLECTION = 'cuadrantes';
 const CUADRANTES_STORAGE_KEY = 'cuadrantes_maestros_cache_v9';
 const SERVICIOS_STORAGE_KEY = 'cuadrantes_servicios_cache_v9';
+const CUADRANTES_TS_CACHE_KEY = 'cuadrantes_ts';
+const SERVICIOS_TS_CACHE_KEY = 'servicios_ts';
 const CUADRANTES_CACHE_TTL_MS = 5 * 60 * 1000;
 
 // Caché en memoria para modo Sandbox / offline y reducción de lecturas Firestore
@@ -63,6 +70,8 @@ export const clearCuadrantesCache = () => {
   inflightCuadrantesPromises.clear();
   lastServiciosFetchTs.clear();
   inflightServiciosPromises.clear();
+  clearScopedCache(CUADRANTES_TS_CACHE_KEY);
+  clearScopedCache(SERVICIOS_TS_CACHE_KEY);
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       localStorage.removeItem(CUADRANTES_STORAGE_KEY);
@@ -203,11 +212,18 @@ export const getCuadrantes = async (options?: {
       .filter((c) => !options?.tipoServicio || (c.tipoServicio || 'GUARDIA') === options.tipoServicio)
       .sort((a, b) => new Date(b.fechaCreacion || 0).getTime() - new Date(a.fechaCreacion || 0).getTime());
 
-  const lastScopeTs = lastCuadrantesFetchTsByScope.get(scopeKey) || 0;
+  const persistedTsMap = readScopedTimestampMap(CUADRANTES_TS_CACHE_KEY);
+  const lastScopeTs = Math.max(
+    lastCuadrantesFetchTsByScope.get(scopeKey) || 0,
+    persistedTsMap[scopeKey] || 0,
+    lastCuadrantesFetchTsByScope.get('ALL') || 0,
+    persistedTsMap['ALL'] || 0
+  );
   const cachedForScope = filterList(memoryCuadrantesCache);
   if (
     !options?.forceRefresh &&
     cachedForScope.length > 0 &&
+    lastScopeTs > 0 &&
     Date.now() - lastScopeTs < CUADRANTES_CACHE_TTL_MS
   ) {
     return cachedForScope;
@@ -272,12 +288,22 @@ export const getCuadrantes = async (options?: {
         memoryCuadrantesCache = Array.from(mergedMap.values()).sort(
           (a, b) => new Date(b.fechaCreacion || 0).getTime() - new Date(a.fechaCreacion || 0).getTime()
         );
-        lastCuadrantesFetchTsByScope.set(scopeKey, Date.now());
+        const now = Date.now();
+        lastCuadrantesFetchTsByScope.set(scopeKey, now);
+        writeScopedTimestampMap(CUADRANTES_TS_CACHE_KEY, {
+          ...readScopedTimestampMap(CUADRANTES_TS_CACHE_KEY),
+          [scopeKey]: now,
+        });
         saveLocalCache();
         return memoryCuadrantesCache;
       }
 
-      lastCuadrantesFetchTsByScope.set(scopeKey, Date.now());
+      const now = Date.now();
+      lastCuadrantesFetchTsByScope.set(scopeKey, now);
+      writeScopedTimestampMap(CUADRANTES_TS_CACHE_KEY, {
+        ...readScopedTimestampMap(CUADRANTES_TS_CACHE_KEY),
+        [scopeKey]: now,
+      });
       return memoryCuadrantesCache;
     } catch (err: any) {
       if (err?.code === 'resource-exhausted') {
@@ -312,8 +338,15 @@ export const getCuadranteById = async (
   cuadranteId: string
 ): Promise<CuadranteMaestro | null> => {
   const cached = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
-  const lastAllTs = lastCuadrantesFetchTsByScope.get('ALL') || 0;
-  if (cached && Date.now() - lastAllTs < CUADRANTES_CACHE_TTL_MS) {
+  const persistedTsMap = readScopedTimestampMap(CUADRANTES_TS_CACHE_KEY);
+  const scopeForCached = cached?.tipoServicio || 'GUARDIA';
+  const lastAllTs = Math.max(
+    lastCuadrantesFetchTsByScope.get('ALL') || 0,
+    persistedTsMap['ALL'] || 0,
+    lastCuadrantesFetchTsByScope.get(scopeForCached) || 0,
+    persistedTsMap[scopeForCached] || 0
+  );
+  if (cached && lastAllTs > 0 && Date.now() - lastAllTs < CUADRANTES_CACHE_TTL_MS) {
     return normalizeCuadrante(cached);
   }
 
@@ -338,10 +371,17 @@ export const getServiciosByCuadranteId = async (
   cuadranteId: string,
   forceRefresh: boolean = false
 ): Promise<ServicioDia[]> => {
+  if (memoryServiciosCache.size === 0) {
+    loadLocalCache();
+  }
   const cachedLocal = memoryServiciosCache.get(cuadranteId) || [];
-  const lastTs = lastServiciosFetchTs.get(cuadranteId) || 0;
+  const persistedServiciosTs = readScopedTimestampMap(SERVICIOS_TS_CACHE_KEY);
+  const lastTs = Math.max(
+    lastServiciosFetchTs.get(cuadranteId) || 0,
+    persistedServiciosTs[cuadranteId] || 0
+  );
 
-  if (!forceRefresh && cachedLocal.length > 0 && Date.now() - lastTs < CUADRANTES_CACHE_TTL_MS) {
+  if (!forceRefresh && cachedLocal.length > 0 && lastTs > 0 && Date.now() - lastTs < CUADRANTES_CACHE_TTL_MS) {
     return cachedLocal;
   }
 
@@ -378,8 +418,13 @@ export const getServiciosByCuadranteId = async (
             return srvRemote;
           });
         }
+        const now = Date.now();
         memoryServiciosCache.set(cuadranteId, servicios);
-        lastServiciosFetchTs.set(cuadranteId, Date.now());
+        lastServiciosFetchTs.set(cuadranteId, now);
+        writeScopedTimestampMap(SERVICIOS_TS_CACHE_KEY, {
+          ...readScopedTimestampMap(SERVICIOS_TS_CACHE_KEY),
+          [cuadranteId]: now,
+        });
         saveLocalCache();
       }
     } catch (err: any) {
@@ -410,9 +455,14 @@ export const getServiciosByCuadranteId = async (
           personasUS
         );
         if (resultado.modificados) {
+          const nowAdj = Date.now();
           servicios = resultado.serviciosAjustados as unknown as ServicioDia[];
           memoryServiciosCache.set(cuadranteId, servicios);
-          lastServiciosFetchTs.set(cuadranteId, Date.now());
+          lastServiciosFetchTs.set(cuadranteId, nowAdj);
+          writeScopedTimestampMap(SERVICIOS_TS_CACHE_KEY, {
+            ...readScopedTimestampMap(SERVICIOS_TS_CACHE_KEY),
+            [cuadranteId]: nowAdj,
+          });
           saveLocalCache();
         }
       } catch (e) {

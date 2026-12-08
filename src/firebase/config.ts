@@ -539,14 +539,5 @@ export function handleFirestoreError(
 let connectionTested = false;
 export async function testConnection(): Promise<void> {
   if (connectionTested) return;
-  if (FIREBASE_RUNTIME_ENV.envType === 'NODE_TSX_TEST') return;
   connectionTested = true;
-  try {
-    const { getDocFromServer, doc: fsDoc } = await import('firebase/firestore');
-    await getDocFromServer(fsDoc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Comprueba la configuración de Firebase o la conectividad de red.');
-    }
-  }
 }

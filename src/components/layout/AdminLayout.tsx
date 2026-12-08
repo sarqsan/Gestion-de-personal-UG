@@ -92,6 +92,8 @@ export const AdminLayout: React.FC = () => {
   const [mostrarModalAviso, setMostrarModalAviso] = useState(false);
   const slotsPospuestosRef = React.useRef<Set<string>>(new Set());
   const slotsNotificadosRef = React.useRef<Set<string>>(new Set());
+  const lastDirectorioDigestRef = React.useRef<string>('');
+  const backupDiarioCheckedRef = React.useRef<boolean>(false);
 
   const fetchAllData = async () => {
     try {
@@ -104,19 +106,51 @@ export const AdminLayout: React.FC = () => {
       setCuentas(fetchedCuentas);
       setAuditLogs(fetchedLogs);
 
-      syncDirectorioOperativo(fetchedPersonas).catch(() => {});
+      if (fetchedPersonas.length > 0) {
+        const digest = fetchedPersonas
+          .map(
+            (p) =>
+              `${p.id}:${p.nombre}:${p.empleo}:${p.grupo}:${p.tipoServicio || ''}:${p.activo !== false}:${p.ordenRotacion ?? 9999}:${p.cicloId || ''}`
+          )
+          .sort()
+          .join('|');
+        let storedDigest = '';
+        try {
+          if (typeof sessionStorage !== 'undefined') {
+            storedDigest = sessionStorage.getItem('app_directorio_digest') || '';
+          }
+        } catch {
+          // Ignore storage errors
+        }
+        if (digest !== lastDirectorioDigestRef.current && digest !== storedDigest) {
+          lastDirectorioDigestRef.current = digest;
+          try {
+            if (typeof sessionStorage !== 'undefined') {
+              sessionStorage.setItem('app_directorio_digest', digest);
+            }
+          } catch {
+            // Ignore storage errors
+          }
+          syncDirectorioOperativo(fetchedPersonas).catch(() => {});
+        } else {
+          lastDirectorioDigestRef.current = digest;
+        }
+      }
 
-      // Asegurar copias diarias en segundo plano para ambas unidades
-      asegurarBackupDiario('GUARDIA', {
-        uid: currentCuenta?.uid || 'admin',
-        nombre: currentCuenta?.nombre || 'Administrador',
-        rol: currentCuenta?.rol,
-      }).catch(() => {});
-      asegurarBackupDiario('US', {
-        uid: currentCuenta?.uid || 'admin',
-        nombre: currentCuenta?.nombre || 'Administrador',
-        rol: currentCuenta?.rol,
-      }).catch(() => {});
+      if (!backupDiarioCheckedRef.current) {
+        backupDiarioCheckedRef.current = true;
+        // Asegurar copias diarias en segundo plano para ambas unidades una sola vez por sesión
+        asegurarBackupDiario('GUARDIA', {
+          uid: currentCuenta?.uid || 'admin',
+          nombre: currentCuenta?.nombre || 'Administrador',
+          rol: currentCuenta?.rol,
+        }).catch(() => {});
+        asegurarBackupDiario('US', {
+          uid: currentCuenta?.uid || 'admin',
+          nombre: currentCuenta?.nombre || 'Administrador',
+          rol: currentCuenta?.rol,
+        }).catch(() => {});
+      }
     } catch (err) {
       console.error('Error fetching admin data:', err);
     } finally {

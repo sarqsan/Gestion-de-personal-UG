@@ -28,6 +28,8 @@ import { clearCambiosCache } from '../services/cambiosService';
 import { clearAusenciasUSCache } from '../services/ausenciasUSService';
 import { clearNotificacionesCache } from '../services/notificacionesService';
 import { clearPatrullasCache } from '../services/patrullaService';
+import { clearIncidenciasCache } from '../services/ausenciasService';
+import { clearAuditLogsCache } from '../services/auditService';
 import { desregistrarDispositivoFCM } from '../services/fcmTokenService';
 import { initFCMClient } from '../services/pushNotificationService';
 
@@ -72,6 +74,7 @@ const purgeCachedLocalStorage = () => {
       'solicitudes_ausencias_us_cache_v1',
       'patrullas_cache_v1',
       'patrullas_audit_cache_v1',
+      'incidencias_ausencia_cache_v2',
     ]);
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
@@ -305,6 +308,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       clearAusenciasUSCache();
       clearNotificacionesCache();
       clearPatrullasCache();
+      clearIncidenciasCache();
+      clearAuditLogsCache();
       if (typeof window !== 'undefined') {
         window.location.hash = '';
       }

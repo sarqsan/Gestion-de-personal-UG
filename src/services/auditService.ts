@@ -11,10 +11,24 @@ import {
 import { db } from '../firebase/config';
 import { AuditLog, TipoAccionAudit } from '../types';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
+import {
+  readScopedCache,
+  writeScopedCache,
+  clearScopedCache,
+} from '../utils/cacheTimestampHelper';
 
 const AUDIT_COLLECTION = 'auditLogs';
+const AUDIT_LOGS_CACHE_KEY = 'audit_logs_admin';
+const AUDIT_LOGS_CACHE_TTL_MS = 2 * 60 * 1000;
 
 let memoryAuditLogsCache: AuditLog[] = [];
+let lastAuditLogsFetchTs = 0;
+
+export const clearAuditLogsCache = () => {
+  memoryAuditLogsCache = [];
+  lastAuditLogsFetchTs = 0;
+  clearScopedCache(AUDIT_LOGS_CACHE_KEY);
+};
 
 export const registrarAuditLog = async (params: {
   adminUid: string;
@@ -48,8 +62,10 @@ export const registrarAuditLog = async (params: {
     cambios: params.cambios,
   };
 
-  // Keep in-memory for session inspection
+  // Keep in-memory for session inspection and invalidate persisted TTL cache
   memoryAuditLogsCache.unshift(logData);
+  lastAuditLogsFetchTs = 0;
+  clearScopedCache(AUDIT_LOGS_CACHE_KEY);
 
   try {
     const logRef = doc(db, AUDIT_COLLECTION, logId);
@@ -82,8 +98,28 @@ export const getAuditLogs = async (options?: {
   personaId?: string;
   adminUid?: string;
   accion?: TipoAccionAudit;
+  forceRefresh?: boolean;
 }): Promise<AuditLog[]> => {
   const max = options?.maxResults || 100;
+  const isDefaultUnfiltered =
+    !options?.personaId && !options?.adminUid && !options?.accion && max <= 100;
+
+  if (!options?.forceRefresh && isDefaultUnfiltered) {
+    if (
+      memoryAuditLogsCache.length > 0 &&
+      lastAuditLogsFetchTs > 0 &&
+      Date.now() - lastAuditLogsFetchTs < AUDIT_LOGS_CACHE_TTL_MS
+    ) {
+      return memoryAuditLogsCache.slice(0, max);
+    }
+
+    const scopedLogs = readScopedCache<AuditLog[]>(AUDIT_LOGS_CACHE_KEY, AUDIT_LOGS_CACHE_TTL_MS);
+    if (scopedLogs && scopedLogs.length > 0) {
+      memoryAuditLogsCache = scopedLogs;
+      lastAuditLogsFetchTs = Date.now();
+      return memoryAuditLogsCache.slice(0, max);
+    }
+  }
 
   try {
     let q = query(collection(db, AUDIT_COLLECTION), orderBy('timestamp', 'desc'), limit(max));
@@ -114,7 +150,11 @@ export const getAuditLogs = async (options?: {
           id: d.id || docSnap.id,
         });
       });
-      memoryAuditLogsCache = logs;
+      if (!options?.personaId && !options?.adminUid) {
+        memoryAuditLogsCache = logs;
+        lastAuditLogsFetchTs = Date.now();
+        writeScopedCache(AUDIT_LOGS_CACHE_KEY, logs);
+      }
 
       if (options?.accion) {
         return logs.filter((l) => l.accion === options.accion);
