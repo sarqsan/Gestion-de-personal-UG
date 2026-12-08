@@ -1259,3 +1259,198 @@ export const restablecerPrimerAccesoGlobal = async (
     locksEliminados,
   };
 };
+
+/**
+ * Asigna o actualiza la contraseña de una cuenta específica desde el panel de Administración.
+ * - Si el administrador edita su propia sesión activa, actualiza vía `actualizarCredencialesUsuario`.
+ * - Para cuentas de terceros, provisiona en Firebase Auth mediante instancia secundaria
+ *   (requiere que el correo aún no exista en Auth, o haberlo eliminado antes en Firebase Console).
+ */
+export const asignarPasswordCuentaAdmin = async (
+  uid: string,
+  nuevaPassword: string,
+  adminInfo: { uid: string; nombre: string },
+  options?: { requerirCambioEnLogin?: boolean }
+): Promise<Cuenta> => {
+  const passTrim = (nuevaPassword || '').trim();
+  if (passTrim.length < 6) {
+    throw new Error('La contraseña debe tener al menos 6 caracteres.');
+  }
+  if (FIREBASE_RUNTIME_ENV.blockWrites) {
+    throw new Error(WRITE_BLOCKED_ERROR_MESSAGE);
+  }
+
+  const anterior = await getCuentaByUid(uid);
+  if (!anterior) {
+    throw new Error('No se encontró la cuenta seleccionada.');
+  }
+
+  const cleanEmail = (anterior.email || '').trim().toLowerCase();
+  const cleanUsername = (anterior.username || '').trim().toLowerCase();
+  const currentEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+
+  if (currentEmail && currentEmail === cleanEmail) {
+    await actualizarCredencialesUsuario(uid, cleanUsername, passTrim);
+  } else {
+    await provisionarFirebaseAuthSecundario(cleanEmail, passTrim, uid);
+  }
+
+  const { hash, salt } = await hashPassword(passTrim);
+  const matchesInitialUser = Boolean(cleanUsername && passTrim.toLowerCase() === cleanUsername);
+  const requiereCambio =
+    anterior.rol === 'ADMIN'
+      ? false
+      : Boolean(options?.requerirCambioEnLogin) || matchesInitialUser;
+
+  const docRef = doc(db, CUENTAS_COLLECTION, uid);
+  await setDoc(
+    docRef,
+    {
+      passwordHash: hash,
+      passwordSalt: salt,
+      requiereCambioCredenciales: requiereCambio,
+    },
+    { merge: true }
+  );
+
+  const actualizada: Cuenta = {
+    ...anterior,
+    passwordHash: hash,
+    passwordSalt: salt,
+    requiereCambioCredenciales: requiereCambio,
+  };
+  delete (actualizada as any).password;
+
+  if (memoryCuentasCache) {
+    const idx = memoryCuentasCache.findIndex((c) => c.uid === uid || c.id === uid);
+    if (idx >= 0) {
+      memoryCuentasCache[idx] = actualizada;
+    }
+  }
+
+  await registrarAuditLog({
+    adminUid: adminInfo.uid,
+    adminNombre: adminInfo.nombre,
+    accion: 'MODIFICAR_PERSONA',
+    personaId: actualizada.personaId || undefined,
+    personaNombre: actualizada.nombre,
+    detalles: `Asignación administrativa de nueva contraseña para ${actualizada.nombre} (${actualizada.username || cleanEmail})`,
+  });
+
+  return actualizada;
+};
+
+/**
+ * Restablece una única cuenta USUARIO a su estado de Primer Acceso (`usuario+rol`),
+ * limpiando únicamente sus vínculos en `/auth_links` y `/cuenta_auth_locks`.
+ */
+export const restablecerPrimerAccesoIndividual = async (
+  uid: string,
+  adminInfo: { uid: string; nombre: string },
+  personasCatalogo: Persona[] = []
+): Promise<{
+  cuenta: Cuenta;
+  authLinksEliminados: number;
+  lockEliminado: boolean;
+}> => {
+  if (FIREBASE_RUNTIME_ENV.blockWrites) {
+    throw new Error(WRITE_BLOCKED_ERROR_MESSAGE);
+  }
+
+  const cta = await getCuentaByUid(uid);
+  if (!cta) {
+    throw new Error('No se encontró la cuenta seleccionada.');
+  }
+  if (cta.rol === 'ADMIN') {
+    throw new Error('El restablecimiento a primer acceso solo aplica a cuentas de personal (USUARIO).');
+  }
+
+  let persona = cta.personaId ? personasCatalogo.find((p) => p.id === cta.personaId) : undefined;
+  if (!persona && cta.personaId) {
+    try {
+      const pSnap = await getDoc(doc(db, 'personas', cta.personaId));
+      if (pSnap.exists()) {
+        persona = { id: pSnap.id, ...(pSnap.data() as Omit<Persona, 'id'>) };
+      }
+    } catch {
+      // Fallback to cuenta fields
+    }
+  }
+
+  const baseNombre = persona?.nombre || cta.nombre || cta.username || '';
+  const baseEmpleo =
+    persona?.empleo ||
+    ((cta.username || '').toLowerCase().endsWith('rol1') ? 'ROL 1' : 'ROL 2');
+
+  const { username: defaultUser, email: defaultEmail } = buildUsuarioPortalCredentials(
+    baseNombre,
+    baseEmpleo
+  );
+  const { hash, salt } = await hashPassword(defaultUser);
+
+  const linksSnap = await getDocs(
+    query(collection(db, AUTH_LINKS_COLLECTION), where('cuentaUid', '==', uid))
+  );
+  const lockRef = doc(db, CUENTA_LOCKS_COLLECTION, uid);
+  const lockSnap = await getDoc(lockRef);
+
+  const batch = writeBatch(db);
+  batch.set(
+    doc(db, CUENTAS_COLLECTION, uid),
+    {
+      username: defaultUser,
+      email: defaultEmail,
+      requiereCambioCredenciales: true,
+      passwordHash: hash,
+      passwordSalt: salt,
+    },
+    { merge: true }
+  );
+
+  let authLinksEliminados = 0;
+  linksSnap.forEach((d) => {
+    authLinksEliminados++;
+    batch.delete(doc(db, AUTH_LINKS_COLLECTION, d.id));
+  });
+
+  let lockEliminado = false;
+  if (lockSnap.exists()) {
+    lockEliminado = true;
+    batch.delete(lockRef);
+  }
+
+  await batch.commit();
+
+  const actualizada: Cuenta = {
+    ...cta,
+    username: defaultUser,
+    email: defaultEmail,
+    requiereCambioCredenciales: true,
+    passwordHash: hash,
+    passwordSalt: salt,
+  };
+  delete (actualizada as any).password;
+
+  if (memoryCuentasCache) {
+    const idx = memoryCuentasCache.findIndex((c) => c.uid === uid || c.id === uid);
+    if (idx >= 0) {
+      memoryCuentasCache[idx] = actualizada;
+    }
+  }
+
+  await registrarAuditLog({
+    adminUid: adminInfo.uid,
+    adminNombre: adminInfo.nombre,
+    accion: 'MODIFICAR_PERSONA',
+    personaId: actualizada.personaId || undefined,
+    personaNombre: actualizada.nombre,
+    detalles: `Restablecimiento individual de primer acceso para ${actualizada.nombre} (${defaultUser}; ${authLinksEliminados} vínculos y ${lockEliminado ? 1 : 0} bloqueo eliminados).`,
+  });
+
+  return {
+    cuenta: actualizada,
+    authLinksEliminados,
+    lockEliminado,
+  };
+};
+

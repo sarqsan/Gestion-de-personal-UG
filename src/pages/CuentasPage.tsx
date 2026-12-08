@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Cuenta, Persona, RolUsuario } from '../types';
 import { CuentaTable } from '../components/cuentas/CuentaTable';
 import { CuentaModal } from '../components/cuentas/CuentaModal';
+import { CambiarClaveUsuarioModal } from '../components/cuentas/CambiarClaveUsuarioModal';
+import { CambiarPasswordModal } from '../components/auth/CambiarPasswordModal';
 import { CompartirEnlaceAltaModal } from '../components/cuentas/CompartirEnlaceAltaModal';
 import { Modal } from '../components/common/Modal';
 import { useAuth } from '../firebase/context';
@@ -52,6 +54,8 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
   const { currentCuenta } = useAuth();
   const [modalOpen, setModalOpen] = useState(false);
   const [cuentaToEdit, setCuentaToEdit] = useState<Cuenta | null>(null);
+  const [cuentaForPassword, setCuentaForPassword] = useState<Cuenta | null>(null);
+  const [isSelfPasswordModalOpen, setIsSelfPasswordModalOpen] = useState(false);
   const [enlaceModalOpen, setEnlaceModalOpen] = useState(false);
   const [cuentaToDelete, setCuentaToDelete] = useState<Cuenta | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -120,6 +124,14 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
   const handleOpenEdit = (cuenta: Cuenta) => {
     setCuentaToEdit(cuenta);
     setModalOpen(true);
+  };
+
+  const handleOpenChangePassword = (cuenta: Cuenta) => {
+    if (currentCuenta && cuenta.uid === currentCuenta.uid) {
+      setIsSelfPasswordModalOpen(true);
+      return;
+    }
+    setCuentaForPassword(cuenta);
   };
 
   const handleSaveCuenta = async (data: {
@@ -245,6 +257,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         personas={personas}
         onToggleActive={onToggleActive}
         onEditCuenta={handleOpenEdit}
+        onChangePassword={handleOpenChangePassword}
         onDeleteCuenta={(cuenta) => setCuentaToDelete(cuenta)}
       />
 
@@ -257,6 +270,28 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         personas={personas}
         cuentaToEdit={cuentaToEdit}
         onSave={handleSaveCuenta}
+      />
+
+      <CambiarClaveUsuarioModal
+        isOpen={Boolean(cuentaForPassword)}
+        onClose={() => setCuentaForPassword(null)}
+        cuenta={cuentaForPassword}
+        personas={personas}
+        adminInfo={{
+          uid: currentCuenta?.uid || 'admin',
+          nombre: currentCuenta?.nombre || 'Administrador',
+        }}
+        onUpdated={async (msg) => {
+          if (msg) setSyncFeedback(msg);
+          if (onRefreshCuentas) {
+            await onRefreshCuentas();
+          }
+        }}
+      />
+
+      <CambiarPasswordModal
+        isOpen={isSelfPasswordModalOpen}
+        onClose={() => setIsSelfPasswordModalOpen(false)}
       />
 
       <CompartirEnlaceAltaModal isOpen={enlaceModalOpen} onClose={() => setEnlaceModalOpen(false)} />

@@ -31,6 +31,7 @@ import { DocumentosCambioSection } from '../components/cambios/DocumentosCambioS
 import { ComunicarAusenciaModal } from '../components/ausencias/ComunicarAusenciaModal';
 import { NotificacionesModal } from '../components/notificaciones/NotificacionesModal';
 import { PushNotificationPrompt } from '../components/notificaciones/PushNotificationPrompt';
+import { CambiarPasswordModal } from '../components/auth/CambiarPasswordModal';
 import { CuadranteMensualView } from '../components/cuadrante/CuadranteMensualView';
 import { CuadranteUSMensualView } from '../components/cuadrante/CuadranteUSMensualView';
 import { clasificarDiaUS } from '../services/cuadranteUSCalendarHelper';
@@ -71,6 +72,7 @@ import {
   Shield,
   Palmtree,
   FileSpreadsheet,
+  KeyRound,
 } from 'lucide-react';
 import {
   getRolUG,
@@ -118,6 +120,7 @@ export const UserPortalPage: React.FC = () => {
   const [preselectedPatrullaId, setPreselectedPatrullaId] = useState<string | undefined>(undefined);
   const [selectedSolContraoferta, setSelectedSolContraoferta] = useState<SolicitudCambio | null>(null);
   const [selectedDocFirmadoId, setSelectedDocFirmadoId] = useState<string | null>(null);
+  const [isCambiarPasswordOpen, setIsCambiarPasswordOpen] = useState(false);
   const [isAusenciaModalOpen, setIsAusenciaModalOpen] = useState(false);
   const [isAusenciaUSModalOpen, setIsAusenciaUSModalOpen] = useState(false);
   const [isDetalleDiasModalOpen, setIsDetalleDiasModalOpen] = useState(false);
@@ -949,6 +952,19 @@ export const UserPortalPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 self-end sm:self-auto">
+            {!isAdminPreviewMode && (
+              <button
+                id="btn-user-cambiar-password"
+                type="button"
+                onClick={() => setIsCambiarPasswordOpen(true)}
+                className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
+                title="Cambiar mi contraseña de acceso"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-amber-500" />
+                <span>Clave</span>
+              </button>
+            )}
+
             {/* Botón de Notificaciones */}
             <button
               onClick={() => setIsNotificacionesOpen(true)}
@@ -2623,6 +2639,13 @@ export const UserPortalPage: React.FC = () => {
           isAdmin={false}
           currentPersonaId={currentPersona?.id}
         />
+
+        {!isAdminPreviewMode && (
+          <CambiarPasswordModal
+            isOpen={isCambiarPasswordOpen}
+            onClose={() => setIsCambiarPasswordOpen(false)}
+          />
+        )}
       </div>
     </div>
   );

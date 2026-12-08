@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { KeyRound, Lock, CheckCircle2, AlertCircle, X, Eye, EyeOff, Info } from 'lucide-react';
 import { useAuth } from '../../firebase/context';
 import { auth } from '../../firebase/config';
 import { actualizarCredencialesUsuario } from '../../services/cuentasService';
+import { formatUsuarioUG } from '../../utils/ugNomenclatura';
 
 interface CambiarPasswordModalProps {
   isOpen: boolean;
@@ -10,11 +11,12 @@ interface CambiarPasswordModalProps {
 }
 
 /**
- * Restringido exclusivamente a cuentas ADMIN.
- * Los usuarios ordinarios no tienen campos editables dentro de su perfil.
+ * Permite tanto a Administradores como a Usuarios ordinarios cambiar
+ * su propia contraseña de acceso en Firebase Authentication.
+ * Bloqueado cuando un Administrador está usando el modo "Ver como usuario".
  */
 export const CambiarPasswordModal: React.FC<CambiarPasswordModalProps> = ({ isOpen, onClose }) => {
-  const { currentCuenta, rol } = useAuth();
+  const { currentCuenta, currentPersona, rol, isAdminPreviewMode, refreshUserData } = useAuth();
 
   const [nuevaPassword, setNuevaPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -25,22 +27,48 @@ export const CambiarPasswordModal: React.FC<CambiarPasswordModalProps> = ({ isOp
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
-  if (!isOpen || !currentCuenta || rol !== 'ADMIN') return null;
+  useEffect(() => {
+    if (isOpen) {
+      setNuevaPassword('');
+      setConfirmPassword('');
+      setCurrentPassword('');
+      setNeedsReauth(false);
+      setShowPassword(false);
+      setError(null);
+      setSuccess(false);
+    }
+  }, [isOpen]);
 
+  if (!isOpen || !currentCuenta || isAdminPreviewMode) return null;
+
+  const isAdminAccount = rol === 'ADMIN';
   const loginEmail = auth.currentUser?.email || currentCuenta.email || '';
   const hasPasswordProvider = (auth.currentUser?.providerData || []).some(
     (p) => p.providerId === 'password'
   );
+  const displayTitular =
+    !isAdminAccount && currentPersona ? formatUsuarioUG(currentPersona) : currentCuenta.nombre;
+  const userLoginHandle = currentCuenta.username || loginEmail;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nuevaPassword.trim()) {
+    const passTrim = nuevaPassword.trim();
+    if (!passTrim) {
       setError('Introduce la nueva contraseña');
       return;
     }
 
-    if (nuevaPassword.trim().length < 6) {
+    if (passTrim.length < 6) {
       setError('La contraseña debe tener un mínimo de 6 caracteres.');
+      return;
+    }
+
+    if (
+      !isAdminAccount &&
+      currentCuenta.username &&
+      passTrim.toLowerCase() === currentCuenta.username.trim().toLowerCase()
+    ) {
+      setError('La nueva contraseña debe ser distinta a tu identificador inicial.');
       return;
     }
 
@@ -65,6 +93,7 @@ export const CambiarPasswordModal: React.FC<CambiarPasswordModalProps> = ({ isOp
         nuevaPassword,
         currentPassword || undefined
       );
+      await refreshUserData().catch(() => {});
       setSuccess(true);
       setNeedsReauth(false);
       setCurrentPassword('');
@@ -82,12 +111,12 @@ export const CambiarPasswordModal: React.FC<CambiarPasswordModalProps> = ({ isOp
           setNeedsReauth(true);
           setError('Para verificar tu identidad, introduce tu contraseña actual para guardar la nueva clave.');
         } else {
-          setError('Para vincular una contraseña a tu cuenta de Google, acepta la ventana de verificación de Google o vuelve a iniciar sesión e inténtalo de nuevo.');
+          setError('Para vincular una contraseña a tu cuenta, vuelve a iniciar sesión e inténtalo de nuevo.');
         }
       } else if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
         setError('La contraseña actual introducida no es correcta.');
       } else if (code === 'auth/popup-blocked' || code === 'auth/popup-closed-by-user') {
-        setError('No se completó la verificación con Google. Permite las ventanas emergentes o vuelve a iniciar sesión e inténtalo de nuevo.');
+        setError('No se completó la verificación. Permite las ventanas emergentes o vuelve a iniciar sesión e inténtalo de nuevo.');
       } else {
         setError(msg || 'Error al guardar la nueva contraseña.');
       }
@@ -106,10 +135,13 @@ export const CambiarPasswordModal: React.FC<CambiarPasswordModalProps> = ({ isOp
             </div>
             <div>
               <h3 className="text-base font-bold">Cambiar Contraseña</h3>
-              <p className="text-xs text-slate-300">Protección de Administrador</p>
+              <p className="text-xs text-slate-300">
+                {isAdminAccount ? 'Protección de Administrador' : 'Acceso Personal al Portal'}
+              </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
           >
@@ -136,21 +168,37 @@ export const CambiarPasswordModal: React.FC<CambiarPasswordModalProps> = ({ isOp
 
               <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 space-y-1">
                 <p className="text-[10px] uppercase font-bold text-slate-400">Cuenta activa:</p>
-                <p className="font-bold text-slate-900 dark:text-white">{currentCuenta.nombre}</p>
-                <p className="text-[11px] text-slate-700 dark:text-slate-200">
-                  Correo de acceso (Login):{' '}
-                  <span className="font-mono font-bold text-blue-700 dark:text-blue-400">
-                    {loginEmail}
-                  </span>
-                </p>
-                {currentCuenta.username && currentCuenta.username !== loginEmail && (
-                  <p className="text-[10px] text-slate-400">
-                    Alias interno: <span className="font-mono">{currentCuenta.username}</span> (para iniciar sesión con contraseña debes escribir el correo completo arriba indicado).
-                  </p>
+                <p className="font-bold text-slate-900 dark:text-white">{displayTitular}</p>
+                {isAdminAccount ? (
+                  <>
+                    <p className="text-[11px] text-slate-700 dark:text-slate-200">
+                      Correo de acceso (Login):{' '}
+                      <span className="font-mono font-bold text-blue-700 dark:text-blue-400">
+                        {loginEmail}
+                      </span>
+                    </p>
+                    {currentCuenta.username && currentCuenta.username !== loginEmail && (
+                      <p className="text-[10px] text-slate-400">
+                        Alias interno: <span className="font-mono">{currentCuenta.username}</span> (para iniciar sesión con contraseña debes escribir el correo completo arriba indicado).
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className="text-[11px] text-slate-700 dark:text-slate-200">
+                      Usuario de acceso:{' '}
+                      <span className="font-mono font-bold text-blue-700 dark:text-blue-400">
+                        {userLoginHandle}
+                      </span>
+                    </p>
+                    <p className="text-[10px] text-slate-400">
+                      La nueva contraseña debe tener al menos 6 caracteres y ser distinta a tu identificador inicial.
+                    </p>
+                  </>
                 )}
               </div>
 
-              {!hasPasswordProvider && loginEmail && (
+              {isAdminAccount && !hasPasswordProvider && loginEmail && (
                 <div className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl text-blue-800 dark:text-blue-200 text-[11px] flex items-start gap-2 leading-relaxed">
                   <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
                   <span>

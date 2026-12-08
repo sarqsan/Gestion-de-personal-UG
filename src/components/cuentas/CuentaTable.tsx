@@ -10,6 +10,7 @@ interface CuentaTableProps {
   personas: Persona[];
   onToggleActive: (cuenta: Cuenta) => void;
   onEditCuenta: (cuenta: Cuenta) => void;
+  onChangePassword?: (cuenta: Cuenta) => void;
   onDeleteCuenta: (cuenta: Cuenta) => void;
 }
 
@@ -18,6 +19,7 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
   personas,
   onToggleActive,
   onEditCuenta,
+  onChangePassword,
   onDeleteCuenta,
 }) => {
   const getPersonaNombre = (personaId: string | null) => {
@@ -112,6 +114,18 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                   {/* Acciones */}
                   <td className="px-5 py-3.5 text-right">
                     <div className="flex items-center justify-end gap-1.5">
+                      {onChangePassword && (
+                        <button
+                          id={`btn-password-cuenta-${cuenta.uid}`}
+                          onClick={() => onChangePassword(cuenta)}
+                          title="Cambiar o restablecer contraseña de acceso"
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950 transition cursor-pointer shadow-2xs"
+                        >
+                          <KeyRound className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                          <span>Clave</span>
+                        </button>
+                      )}
+
                       {/* Modificar Cuenta */}
                       <button
                         id={`btn-edit-cuenta-${cuenta.uid}`}
@@ -202,7 +216,17 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
 
               <div className="flex items-center justify-between pt-1">
                 <Badge tipo="estado" valor={cuenta.activo} size="sm" />
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                  {onChangePassword && (
+                    <button
+                      onClick={() => onChangePassword(cuenta)}
+                      className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300 flex items-center gap-1"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                      <span>Clave</span>
+                    </button>
+                  )}
+
                   <button
                     onClick={() => onEditCuenta(cuenta)}
                     className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 flex items-center gap-1"
