@@ -24,7 +24,7 @@ import { propagarCambioPersonaEnCuadrantes, eliminarPersonaDeCuadrantes } from '
 
 const PERSONAS_COLLECTION = 'personas';
 const DIRECTORIO_OPERATIVO_COLLECTION = 'directorio_operativo';
-const CACHE_TTL_MS = 45 * 1000;
+const CACHE_TTL_MS = 5 * 60 * 1000;
 
 let memoryPersonasCache: Persona[] | null = null;
 let lastPersonasFetchTs = 0;

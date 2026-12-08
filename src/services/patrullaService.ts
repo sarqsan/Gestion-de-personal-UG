@@ -35,7 +35,7 @@ const SECUENCIAL_DOC_ID = 'secuencial_counter';
 const STORAGE_KEY = 'patrullas_cache_v1';
 const AUDIT_STORAGE_KEY = 'patrullas_audit_cache_v1';
 
-const PATRULLAS_CACHE_TTL_MS = 30 * 1000;
+const PATRULLAS_CACHE_TTL_MS = 3 * 60 * 1000;
 
 // Caché en memoria L1
 let memoryPatrullasCache: Patrulla[] = [];
@@ -537,7 +537,7 @@ export const getPatrullas = async (filtro?: {
       inflightPatrullasPromise = (async () => {
         try {
           const colRef = collection(db, PATRULLAS_COLLECTION);
-          const q = query(colRef, orderBy('numeroSecuencial', 'asc'));
+          const q = query(colRef, orderBy('numeroSecuencial', 'desc'), limit(400));
           const snap = await getDocs(q);
 
           const items: Patrulla[] = [];

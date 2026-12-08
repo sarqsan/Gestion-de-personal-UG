@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { NotificacionesModal } from '../notificaciones/NotificacionesModal';
 import { CambiarPasswordModal } from '../auth/CambiarPasswordModal';
-import { getNotificaciones, subscribeNotificaciones } from '../../services/notificacionesService';
+import { subscribeNotificaciones } from '../../services/notificacionesService';
 import { formatUsuarioUG, NOMBRE_GRUPO_UG } from '../../utils/ugNomenclatura';
 
 interface HeaderProps {
@@ -25,22 +25,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu, onNavigateTa
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
-  const fetchNotifsCount = async () => {
-    try {
-      const notifs = await getNotificaciones(
-        currentPersona?.id,
-        currentCuenta?.uid,
-        rol === 'ADMIN'
-      );
-      setUnreadCount((notifs || []).filter((n) => !n.leida).length);
-    } catch (err) {
-      console.warn('Error notifs count header:', err);
-    }
-  };
-
   useEffect(() => {
-    fetchNotifsCount();
-
     const unsubscribe = subscribeNotificaciones(
       (notifs) => {
         setUnreadCount((notifs || []).filter((n) => !n.leida).length);
@@ -50,13 +35,8 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu, onNavigateTa
       rol === 'ADMIN'
     );
 
-    const handleUpdate = () => {
-      fetchNotifsCount();
-    };
-    window.addEventListener('notificaciones_updated', handleUpdate);
     return () => {
       unsubscribe();
-      window.removeEventListener('notificaciones_updated', handleUpdate);
     };
   }, [currentPersona?.id, currentCuenta?.uid, rol]);
 
@@ -173,7 +153,6 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu, onNavigateTa
       isOpen={isNotifsOpen}
       onClose={() => {
         setIsNotifsOpen(false);
-        fetchNotifsCount();
       }}
       personaId={currentPersona?.id}
       uid={currentCuenta?.uid}

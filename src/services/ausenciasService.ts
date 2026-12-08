@@ -7,6 +7,8 @@ import {
   writeBatch,
   query,
   orderBy,
+  where,
+  limit,
 } from 'firebase/firestore';
 import { db, auth } from '../firebase/config';
 import {
@@ -27,9 +29,12 @@ import { getRolUG, getApellidoUG } from '../utils/ugNomenclatura';
 
 const INCIDENCIAS_COLLECTION = 'incidencias_ausencia';
 const INCIDENCIAS_STORAGE_KEY = 'incidencias_ausencia_cache_v2';
+const INCIDENCIAS_CACHE_TTL_MS = 2 * 60 * 1000;
 
 // Caché en memoria para entorno de desarrollo / fallback
 let memoryIncidenciasCache: IncidenciaAusencia[] = [];
+const lastIncidenciasFetchTsByScope = new Map<string, number>();
+const inflightIncidenciasPromises = new Map<string, Promise<IncidenciaAusencia[]>>();
 
 const loadIncidenciasLocalCache = () => {
   try {
@@ -394,31 +399,69 @@ export const confirmarRecepcionAvisoImaginaria = async (params: {
 };
 
 /**
- * Obtiene las incidencias de ausencia
+ * Obtiene las incidencias de ausencia con caché TTL y deduplicación en vuelo
  */
-export const getIncidenciasAusencia = async (cuadranteId?: string): Promise<IncidenciaAusencia[]> => {
+export const getIncidenciasAusencia = async (
+  cuadranteId?: string,
+  forceRefresh: boolean = false
+): Promise<IncidenciaAusencia[]> => {
   loadIncidenciasLocalCache();
+  const scopeKey = cuadranteId || 'ALL';
 
-  try {
-    const colRef = collection(db, INCIDENCIAS_COLLECTION);
-    const q = query(colRef, orderBy('fechaComunicacion', 'desc'));
-    const snapshot = await getDocs(q);
-    const items: IncidenciaAusencia[] = [];
-    snapshot.forEach((docSnap) => {
-      const d = docSnap.data() as IncidenciaAusencia;
-      items.push(d);
-    });
-    if (items.length > 0) {
-      memoryIncidenciasCache = items;
-      saveIncidenciasLocalCache();
-    }
-  } catch (err: any) {
-    console.warn('Lectura de incidencias de Firestore diferida:', err.message || err);
+  const filterAndSort = (list: IncidenciaAusencia[]) =>
+    list
+      .filter((i) => !cuadranteId || i.cuadranteId === cuadranteId)
+      .sort((a, b) => new Date(b.fechaComunicacion).getTime() - new Date(a.fechaComunicacion).getTime());
+
+  const lastScopeTs = lastIncidenciasFetchTsByScope.get(scopeKey) || 0;
+  const lastAllTs = lastIncidenciasFetchTsByScope.get('ALL') || 0;
+  const effectiveTs = Math.max(lastScopeTs, lastAllTs);
+
+  if (!forceRefresh && effectiveTs > 0 && Date.now() - effectiveTs < INCIDENCIAS_CACHE_TTL_MS) {
+    return filterAndSort(memoryIncidenciasCache);
   }
 
-  return memoryIncidenciasCache
-    .filter((i) => !cuadranteId || i.cuadranteId === cuadranteId)
-    .sort((a, b) => new Date(b.fechaComunicacion).getTime() - new Date(a.fechaComunicacion).getTime());
+  const existingInflight = inflightIncidenciasPromises.get(scopeKey) || inflightIncidenciasPromises.get('ALL');
+  if (!forceRefresh && existingInflight) {
+    const res = await existingInflight;
+    return filterAndSort(res);
+  }
+
+  const fetchScope = (async (): Promise<IncidenciaAusencia[]> => {
+    try {
+      const colRef = collection(db, INCIDENCIAS_COLLECTION);
+      const q = cuadranteId
+        ? query(colRef, where('cuadranteId', '==', cuadranteId), limit(150))
+        : query(colRef, orderBy('fechaComunicacion', 'desc'), limit(200));
+      const snapshot = await getDocs(q);
+      const items: IncidenciaAusencia[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data() as IncidenciaAusencia;
+        items.push(d);
+      });
+      if (items.length > 0) {
+        const mergedMap = new Map<string, IncidenciaAusencia>();
+        memoryIncidenciasCache.forEach((i) => {
+          if (i?.id) mergedMap.set(i.id, i);
+        });
+        items.forEach((i) => {
+          if (i?.id) mergedMap.set(i.id, i);
+        });
+        memoryIncidenciasCache = Array.from(mergedMap.values());
+        saveIncidenciasLocalCache();
+      }
+      lastIncidenciasFetchTsByScope.set(scopeKey, Date.now());
+    } catch (err: any) {
+      console.warn('Lectura de incidencias de Firestore diferida:', err.message || err);
+    } finally {
+      inflightIncidenciasPromises.delete(scopeKey);
+    }
+    return memoryIncidenciasCache;
+  })();
+
+  inflightIncidenciasPromises.set(scopeKey, fetchScope);
+  const all = await fetchScope;
+  return filterAndSort(all);
 };
 
 /**

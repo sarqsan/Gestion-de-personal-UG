@@ -26,9 +26,12 @@ const HISTORIAL_COLLECTION = 'envios_email_cambios';
 const STORAGE_CONFIG_KEY = 'aviso_programado_cuadrantes_cfg_v1';
 const STORAGE_HISTORIAL_KEY = 'aviso_programado_cuadrantes_hist_v1';
 const STORAGE_SLOTS_KEY = 'aviso_programado_slots_completados_v1';
+const CONFIG_CACHE_TTL_MS = 2 * 60 * 1000;
 
 let cachedConfig: EmailProgramacionConfig = { ...CONFIG_PROGRAMACION_DEFAULT };
 let cachedHistorial: RegistroEjecucionProgramada[] = [];
+let lastConfigFetchTs = 0;
+let inflightConfigPromise: Promise<EmailProgramacionConfig> | null = null;
 
 export const notificarActualizacionAvisoProgramado = () => {
   if (typeof window !== 'undefined') {
@@ -62,7 +65,9 @@ const addSlotCompletadoLocal = (slotKey: string) => {
 /**
  * Carga la configuración del aviso programado reutilizando el documento configuracion_sistema/email_personal.
  */
-export const getAvisoProgramadoConfig = async (): Promise<EmailProgramacionConfig> => {
+export const getAvisoProgramadoConfig = async (
+  forceRefresh: boolean = false
+): Promise<EmailProgramacionConfig> => {
   try {
     const raw = localStorage.getItem(STORAGE_CONFIG_KEY);
     if (raw) {
@@ -70,42 +75,57 @@ export const getAvisoProgramadoConfig = async (): Promise<EmailProgramacionConfi
     }
   } catch {}
 
-  try {
-    const snap = await getDoc(doc(db, CONFIG_COLLECTION, CONFIG_DOC_ID));
-    if (snap.exists()) {
-      const data = snap.data() as Record<string, any>;
-      cachedConfig = {
-        ...CONFIG_PROGRAMACION_DEFAULT,
-        destinatario: typeof data.destinatario === 'string' ? data.destinatario : CONFIG_PROGRAMACION_DEFAULT.destinatario,
-        diasSemana: Array.isArray(data.diasSemana) ? data.diasSemana : CONFIG_PROGRAMACION_DEFAULT.diasSemana,
-        horaEnvio: typeof data.horaEnvio === 'string' ? data.horaEnvio : CONFIG_PROGRAMACION_DEFAULT.horaEnvio,
-        activo: typeof data.activo === 'boolean' ? data.activo : false,
-        asuntoPersonalizado:
-          typeof data.asuntoPersonalizado === 'string'
-            ? data.asuntoPersonalizado
-            : CONFIG_PROGRAMACION_DEFAULT.asuntoPersonalizado,
-        cuerpoPersonalizado:
-          typeof data.cuerpoPersonalizado === 'string'
-            ? data.cuerpoPersonalizado
-            : CONFIG_PROGRAMACION_DEFAULT.cuerpoPersonalizado,
-        ultimoSlotCompletado: typeof data.ultimoSlotCompletado === 'string' ? data.ultimoSlotCompletado : undefined,
-        ultimaFechaCompletado: typeof data.ultimaFechaCompletado === 'string' ? data.ultimaFechaCompletado : undefined,
-        ultimaActualizacion: typeof data.ultimaActualizacion === 'string' ? data.ultimaActualizacion : undefined,
-        actualizadoPor: typeof data.actualizadoPor === 'string' ? data.actualizadoPor : undefined,
-        cuentaEmisora: 'sarqsan2@gmail.com',
-      };
-      if (cachedConfig.ultimoSlotCompletado) {
-        addSlotCompletadoLocal(cachedConfig.ultimoSlotCompletado);
-      }
-      try {
-        localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(cachedConfig));
-      } catch {}
-    }
-  } catch (err) {
-    console.warn('[AvisoProgramado] Lectura Firestore diferida, usando caché local:', err);
+  if (!forceRefresh && lastConfigFetchTs > 0 && Date.now() - lastConfigFetchTs < CONFIG_CACHE_TTL_MS) {
+    return cachedConfig;
   }
 
-  return cachedConfig;
+  if (!forceRefresh && inflightConfigPromise) {
+    return inflightConfigPromise;
+  }
+
+  inflightConfigPromise = (async (): Promise<EmailProgramacionConfig> => {
+    try {
+      const snap = await getDoc(doc(db, CONFIG_COLLECTION, CONFIG_DOC_ID));
+      if (snap.exists()) {
+        const data = snap.data() as Record<string, any>;
+        cachedConfig = {
+          ...CONFIG_PROGRAMACION_DEFAULT,
+          destinatario: typeof data.destinatario === 'string' ? data.destinatario : CONFIG_PROGRAMACION_DEFAULT.destinatario,
+          diasSemana: Array.isArray(data.diasSemana) ? data.diasSemana : CONFIG_PROGRAMACION_DEFAULT.diasSemana,
+          horaEnvio: typeof data.horaEnvio === 'string' ? data.horaEnvio : CONFIG_PROGRAMACION_DEFAULT.horaEnvio,
+          activo: typeof data.activo === 'boolean' ? data.activo : false,
+          asuntoPersonalizado:
+            typeof data.asuntoPersonalizado === 'string'
+              ? data.asuntoPersonalizado
+              : CONFIG_PROGRAMACION_DEFAULT.asuntoPersonalizado,
+          cuerpoPersonalizado:
+            typeof data.cuerpoPersonalizado === 'string'
+              ? data.cuerpoPersonalizado
+              : CONFIG_PROGRAMACION_DEFAULT.cuerpoPersonalizado,
+          ultimoSlotCompletado: typeof data.ultimoSlotCompletado === 'string' ? data.ultimoSlotCompletado : undefined,
+          ultimaFechaCompletado: typeof data.ultimaFechaCompletado === 'string' ? data.ultimaFechaCompletado : undefined,
+          ultimaActualizacion: typeof data.ultimaActualizacion === 'string' ? data.ultimaActualizacion : undefined,
+          actualizadoPor: typeof data.actualizadoPor === 'string' ? data.actualizadoPor : undefined,
+          cuentaEmisora: 'sarqsan2@gmail.com',
+        };
+        if (cachedConfig.ultimoSlotCompletado) {
+          addSlotCompletadoLocal(cachedConfig.ultimoSlotCompletado);
+        }
+        try {
+          localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(cachedConfig));
+        } catch {}
+      }
+      lastConfigFetchTs = Date.now();
+    } catch (err) {
+      console.warn('[AvisoProgramado] Lectura Firestore diferida, usando caché local:', err);
+    } finally {
+      inflightConfigPromise = null;
+    }
+
+    return cachedConfig;
+  })();
+
+  return inflightConfigPromise;
 };
 
 /**
@@ -133,6 +153,7 @@ export const guardarAvisoProgramadoConfig = async (
   }
 
   cachedConfig = validation.normalized;
+  lastConfigFetchTs = Date.now();
 
   try {
     localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(cachedConfig));

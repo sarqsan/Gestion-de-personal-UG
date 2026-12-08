@@ -9,6 +9,7 @@ import {
   query,
   orderBy,
   where,
+  limit,
 } from 'firebase/firestore';
 import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
 import {
@@ -45,7 +46,7 @@ import { getDaysDiff, addDaysToDateStr } from '../utils/dateUtils';
 const CUADRANTES_COLLECTION = 'cuadrantes';
 const CUADRANTES_STORAGE_KEY = 'cuadrantes_maestros_cache_v9';
 const SERVICIOS_STORAGE_KEY = 'cuadrantes_servicios_cache_v9';
-const CUADRANTES_CACHE_TTL_MS = 45 * 1000;
+const CUADRANTES_CACHE_TTL_MS = 5 * 60 * 1000;
 
 // Caché en memoria para modo Sandbox / offline y reducción de lecturas Firestore
 let memoryCuadrantesCache: CuadranteMaestro[] = [];
@@ -226,8 +227,8 @@ export const getCuadrantes = async (options?: {
       if (options?.tipoServicio) {
         // Consultas acotadas por unidad para cumplir `allow list` en Firestore Rules para usuarios reales
         const [snapTipo, snapGrupoId] = await Promise.allSettled([
-          getDocs(query(colRef, where('tipoServicio', '==', options.tipoServicio))),
-          getDocs(query(colRef, where('grupoId', '==', options.tipoServicio))),
+          getDocs(query(colRef, where('tipoServicio', '==', options.tipoServicio), limit(50))),
+          getDocs(query(colRef, where('grupoId', '==', options.tipoServicio), limit(50))),
         ]);
 
         const byId = new Map<string, CuadranteMaestro>();
@@ -252,7 +253,7 @@ export const getCuadrantes = async (options?: {
         }
         todosCuadrantes.push(...byId.values());
       } else {
-        const q = query(colRef, orderBy('fechaCreacion', 'desc'));
+        const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(50));
         const snapshot = await getDocs(q);
         snapshot.forEach((docSnap) => {
           const item = docSnap.data() as CuadranteMaestro;

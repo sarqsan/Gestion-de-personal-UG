@@ -98,7 +98,13 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [isNuevoCicloModalOpen, setIsNuevoCicloModalOpen] = useState(false);
   const [isAdminAusenciasUSOpen, setIsAdminAusenciasUSOpen] = useState(false);
 
-  const cargarDatosOperativos = async () => {
+  const cargarDatosOperativos = async (optionsOrEvent?: { skipRealtimeCollections?: boolean } | unknown) => {
+    const skipRealtime = Boolean(
+      optionsOrEvent &&
+        typeof optionsOrEvent === 'object' &&
+        'skipRealtimeCollections' in (optionsOrEvent as Record<string, unknown>) &&
+        (optionsOrEvent as { skipRealtimeCollections?: boolean }).skipRealtimeCollections
+    );
     setLoadingAcciones(true);
     try {
       const cuadrantes = await getCuadrantes({ tipoServicio: 'GUARDIA' });
@@ -112,13 +118,13 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         setServicios(srvs);
       }
 
-      // Solicitudes de ambas unidades (U.G. y U.S. unificadas)
-      const sols = await getSolicitudesCambio();
-      setSolicitudes(sols);
+      if (!skipRealtime) {
+        const sols = await getSolicitudesCambio();
+        setSolicitudes(sols);
 
-      // Solicitudes de Permisos / Ausencias U.S.
-      const solsUS = await getSolicitudesAusenciaUS();
-      setSolicitudesUS(solsUS);
+        const solsUS = await getSolicitudesAusenciaUS();
+        setSolicitudesUS(solsUS);
+      }
 
       const incs = activo ? await getIncidenciasAusencia(activo.id) : await getIncidenciasAusencia();
       setIncidencias(incs);
@@ -130,7 +136,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   };
 
   useEffect(() => {
-    cargarDatosOperativos();
+    cargarDatosOperativos({ skipRealtimeCollections: true });
 
     const unsubscribeSolicitudes = subscribeSolicitudesCambio((sols) => {
       setSolicitudes(sols);
@@ -140,22 +146,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       setSolicitudesUS(aus);
     });
 
-    const handleActualizacion = () => {
-      cargarDatosOperativos();
-    };
-
-    window.addEventListener('cambios_updated', handleActualizacion);
-    window.addEventListener('notificaciones_updated', handleActualizacion);
-    window.addEventListener('ausencias_us_updated', handleActualizacion);
-    window.addEventListener('focus', handleActualizacion);
-
     return () => {
       unsubscribeSolicitudes();
       unsubscribeAusenciasUS();
-      window.removeEventListener('cambios_updated', handleActualizacion);
-      window.removeEventListener('notificaciones_updated', handleActualizacion);
-      window.removeEventListener('ausencias_us_updated', handleActualizacion);
-      window.removeEventListener('focus', handleActualizacion);
     };
   }, []);
 

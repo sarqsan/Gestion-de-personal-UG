@@ -164,8 +164,14 @@ export const UserPortalPage: React.FC = () => {
     return Array.from(map.values());
   }, [personas, cuadrantesConfirmados, currentPersona?.id, maskOpts, userTipoServicio]);
 
-  // Cargar datos (Soporte Dual Cuadrante: En Vigor + Siguiente)
-  const cargarDatos = async () => {
+  // Cargar datos (Soporte Dual Cuadrante: En Vigor + Siguiente; históricos bajo demanda)
+  const cargarDatos = async (optionsOrEvent?: { skipRealtimeCollections?: boolean } | unknown) => {
+    const skipRealtime = Boolean(
+      optionsOrEvent &&
+        typeof optionsOrEvent === 'object' &&
+        'skipRealtimeCollections' in (optionsOrEvent as Record<string, unknown>) &&
+        (optionsOrEvent as { skipRealtimeCollections?: boolean }).skipRealtimeCollections
+    );
     try {
       const cuadrantes = await getCuadrantes({ tipoServicio: userTipoServicio });
       const confirmados = cuadrantes
@@ -210,14 +216,21 @@ export const UserPortalPage: React.FC = () => {
         return cuadranteDefault;
       });
 
-      // Cargar servicios de AMBOS cuadrantes para unificar la visualización de todos los servicios
+      // Cargar inicialmente solo los servicios del Cuadrante En Vigor y Siguiente (el resto bajo demanda)
+      const prioritariosMap = new Map<string, CuadranteMaestro>();
+      if (vigor) prioritariosMap.set(vigor.id, vigor);
+      if (siguiente) prioritariosMap.set(siguiente.id, siguiente);
+      if (cuadranteDefault && !prioritariosMap.has(cuadranteDefault.id)) {
+        prioritariosMap.set(cuadranteDefault.id, cuadranteDefault);
+      }
+      const cuadrantesACargar = Array.from(prioritariosMap.values());
+
       const srvMap: Record<string, ServicioDia[]> = {};
       let todosServicios: ServicioDia[] = [];
       let todasIncidencias: IncidenciaAusencia[] = [];
 
-      for (const c of confirmados) {
-        const srvsRaw = await getServiciosByCuadranteId(c.id);
-        const srvs = (userTipoServicio === 'US' || (c as any).configuracionUS)
+      const mapServiciosCuadrante = (c: CuadranteMaestro, srvsRaw: ServicioDia[]): ServicioDia[] =>
+        userTipoServicio === 'US' || (c as any).configuracionUS
           ? srvsRaw.map((s) => {
               const infoDia = clasificarDiaUS(s.fecha);
               return {
@@ -233,6 +246,9 @@ export const UserPortalPage: React.FC = () => {
             })
           : srvsRaw.map((s) => ({ ...s, cuadranteId: c.id, cuadranteNombre: c.nombre }));
 
+      for (const c of cuadrantesACargar) {
+        const srvsRaw = await getServiciosByCuadranteId(c.id);
+        const srvs = mapServiciosCuadrante(c, srvsRaw);
         srvMap[c.id] = srvs;
         todosServicios = todosServicios.concat(srvs);
 
@@ -240,7 +256,7 @@ export const UserPortalPage: React.FC = () => {
           try {
             const incs = await getIncidenciasAusencia(c.id);
             todasIncidencias = todasIncidencias.concat(incs);
-          } catch (e) {
+          } catch {
             // Ignorar si no hay incidencias
           }
         }
@@ -248,42 +264,82 @@ export const UserPortalPage: React.FC = () => {
 
       // Ordenar cronológicamente
       todosServicios.sort((a, b) => a.fecha.localeCompare(b.fecha));
-      setServiciosPorCuadrante(srvMap);
+      setServiciosPorCuadrante((prev) => ({ ...prev, ...srvMap }));
       setServicios(todosServicios);
       setIncidencias(todasIncidencias);
 
-      // Solicitudes de cambio del grupo activo del usuario
-      const sols = await getSolicitudesCambio(undefined, userTipoServicio, false, currentPersona?.id);
-      setSolicitudes(sols);
+      if (!skipRealtime) {
+        const sols = await getSolicitudesCambio(undefined, userTipoServicio, false, currentPersona?.id);
+        setSolicitudes(sols);
 
-      if (userTipoServicio === 'US') {
-        const ausUS = await getSolicitudesAusenciaUS(false, currentPersona?.id);
-        setSolicitudesAusenciaUS(ausUS);
+        if (userTipoServicio === 'US') {
+          const ausUS = await getSolicitudesAusenciaUS(false, currentPersona?.id);
+          setSolicitudesAusenciaUS(ausUS);
+        }
+
+        const notifs = await getNotificaciones(currentPersona?.id, currentCuenta?.uid, false);
+        setNotificaciones(notifs);
       }
 
       if (userTipoServicio !== 'US') {
         try {
           const todasPats = await getPatrullas();
           setTodasLasPatrullas(todasPats);
+          if (currentPersona?.id) {
+            setMisPatrullas(
+              todasPats.filter(
+                (p) => p.personaId === currentPersona.id || p.personaOriginalId === currentPersona.id
+              )
+            );
+          }
         } catch (e) {
-          console.warn('No se pudieron cargar todas las patrullas:', e);
+          console.warn('No se pudieron cargar las patrullas:', e);
         }
       }
-
-      if (currentPersona?.id) {
-        const pats = await getPatrullas({ personaId: currentPersona.id });
-        setMisPatrullas(pats);
-      }
-
-      const notifs = await getNotificaciones(currentPersona?.id, currentCuenta?.uid, false);
-      setNotificaciones(notifs);
     } catch (err) {
       console.error('Error cargando datos de usuario:', err);
     }
   };
 
+  // Carga bajo demanda si el usuario selecciona un cuadrante histórico distinto en Calendario / Cuadrante General
   useEffect(() => {
-    cargarDatos();
+    const target = cuadranteSeleccionadoVista;
+    if (!target || serviciosPorCuadrante[target.id]) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const srvsRaw = await getServiciosByCuadranteId(target.id);
+        if (cancelled) return;
+        const srvs =
+          userTipoServicio === 'US' || (target as any).configuracionUS
+            ? srvsRaw.map((s) => {
+                const infoDia = clasificarDiaUS(s.fecha);
+                return {
+                  ...s,
+                  cuadranteId: target.id,
+                  cuadranteNombre: target.nombre,
+                  esLaborable: infoDia.esLaborable,
+                  esFestivo: infoDia.esFestivo,
+                  esFinDeSemana: infoDia.esFinDeSemana,
+                  esSabado: infoDia.esSabado,
+                  esDomingo: infoDia.esDomingo,
+                };
+              })
+            : srvsRaw.map((s) => ({ ...s, cuadranteId: target.id, cuadranteNombre: target.nombre }));
+        setServiciosPorCuadrante((prev) => ({ ...prev, [target.id]: srvs }));
+      } catch (err) {
+        console.warn('Error cargando cuadrante histórico bajo demanda:', err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cuadranteSeleccionadoVista?.id, userTipoServicio]);
+
+  useEffect(() => {
+    cargarDatos({ skipRealtimeCollections: true });
 
     const unsubscribeSolicitudes = subscribeSolicitudesCambio(
       (sols) => {
@@ -310,21 +366,18 @@ export const UserPortalPage: React.FC = () => {
           }, currentPersona?.id)
         : () => {};
 
-    const handleUpdate = async () => {
-      if (currentPersona?.id || currentCuenta?.uid) {
-        const notifs = await getNotificaciones(currentPersona?.id, currentCuenta?.uid, false);
-        setNotificaciones(notifs);
-      }
-    };
     const handlePatrullasUpdate = async () => {
-      if (currentPersona?.id) {
-        const pats = await getPatrullas({ personaId: currentPersona.id });
-        setMisPatrullas(pats);
-      }
       if (userTipoServicio !== 'US') {
         try {
           const todasPats = await getPatrullas();
           setTodasLasPatrullas(todasPats);
+          if (currentPersona?.id) {
+            setMisPatrullas(
+              todasPats.filter(
+                (p) => p.personaId === currentPersona.id || p.personaOriginalId === currentPersona.id
+              )
+            );
+          }
         } catch {
           // Ignorar fallo silencioso en recarga
         }
@@ -359,13 +412,11 @@ export const UserPortalPage: React.FC = () => {
       }
     }
 
-    window.addEventListener('notificaciones_updated', handleUpdate);
     window.addEventListener('patrullas_updated', handlePatrullasUpdate);
     return () => {
       unsubscribeSolicitudes();
       unsubscribeNotificaciones();
       unsubscribeAusenciasUS();
-      window.removeEventListener('notificaciones_updated', handleUpdate);
       window.removeEventListener('patrullas_updated', handlePatrullasUpdate);
       if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
         navigator.serviceWorker.removeEventListener('message', handleFcmMessage);
@@ -2538,7 +2589,6 @@ export const UserPortalPage: React.FC = () => {
           isOpen={isNotificacionesOpen}
           onClose={() => {
             setIsNotificacionesOpen(false);
-            cargarDatos();
           }}
           personaId={currentPersona?.id}
           uid={currentCuenta?.uid}

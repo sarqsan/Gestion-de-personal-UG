@@ -39,7 +39,7 @@ import { hashPassword } from '../utils/cryptoHelper';
 const CUENTAS_COLLECTION = 'cuentas';
 const AUTH_LINKS_COLLECTION = 'auth_links';
 const CUENTA_LOCKS_COLLECTION = 'cuenta_auth_locks';
-const CACHE_TTL_MS = 45 * 1000;
+const CACHE_TTL_MS = 5 * 60 * 1000;
 
 export const OWNER_ADMIN_EMAIL = 'sarqsan2@gmail.com';
 

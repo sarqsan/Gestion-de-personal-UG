@@ -33,7 +33,7 @@ const SOLICITUDES_COLLECTION = 'solicitudes_cambio';
 const DOCUMENTOS_FIRMA_COLLECTION = 'documentos_cambios_firmados';
 const SOLICITUDES_STORAGE_KEY = 'solicitudes_cambio_store_v2';
 const DOCS_STORAGE_KEY = 'documentos_cambios_firmados_store_v2';
-const CAMBIOS_CACHE_TTL_MS = 30 * 1000;
+const CAMBIOS_CACHE_TTL_MS = 2 * 60 * 1000;
 
 // Caché en memoria para entorno de desarrollo / fallback
 let memorySolicitudesCache: SolicitudCambio[] = [];
@@ -2651,10 +2651,16 @@ export const getSolicitudesCambio = async (
       if (personaId || tipoServicio) {
         const queriesToRun: Promise<any>[] = [];
         if (personaId) {
-          queriesToRun.push(getDocs(query(colRef, where('solicitantePersonaId', '==', personaId))));
-          queriesToRun.push(getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId))));
+          queriesToRun.push(
+            getDocs(query(colRef, where('solicitantePersonaId', '==', personaId), limit(100)))
+          );
+          queriesToRun.push(
+            getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(100)))
+          );
         } else if (tipoServicio) {
-          queriesToRun.push(getDocs(query(colRef, where('tipoServicio', '==', tipoServicio))));
+          queriesToRun.push(
+            getDocs(query(colRef, where('tipoServicio', '==', tipoServicio), limit(200)))
+          );
         }
 
         const results = await Promise.allSettled(queriesToRun);
@@ -2675,7 +2681,7 @@ export const getSolicitudesCambio = async (
         if (!anySuccess && lastErr) throw lastErr;
         firestoreItems.push(...byId.values());
       } else {
-        const q = query(colRef, orderBy('fechaSolicitud', 'desc'));
+        const q = query(colRef, orderBy('fechaSolicitud', 'desc'), limit(250));
         const snapshot = await getDocs(q);
         snapshot.forEach((docSnap) => {
           const d = docSnap.data() as SolicitudCambio;
@@ -2810,12 +2816,12 @@ export const subscribeSolicitudesCambio = (
     };
 
     if (personaId) {
-      attach(query(colRef, where('solicitantePersonaId', '==', personaId)));
-      attach(query(colRef, where('destinatarioPersonaId', '==', personaId)));
+      attach(query(colRef, where('solicitantePersonaId', '==', personaId), limit(100)));
+      attach(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(100)));
     } else if (tipoServicio) {
-      attach(query(colRef, where('tipoServicio', '==', tipoServicio)));
+      attach(query(colRef, where('tipoServicio', '==', tipoServicio), limit(200)));
     } else {
-      attach(query(colRef, orderBy('fechaSolicitud', 'desc')));
+      attach(query(colRef, orderBy('fechaSolicitud', 'desc'), limit(250)));
     }
 
     return () => {

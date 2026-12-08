@@ -9,6 +9,7 @@ import {
   arrayUnion,
   writeBatch,
   onSnapshot,
+  limit,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { Notificacion, TipoNotificacion, Empleo, TipoServicio } from '../types';
@@ -18,7 +19,7 @@ import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 
 const NOTIFICACIONES_COLLECTION = 'notificaciones';
 const NOTIFICACIONES_STORAGE_KEY = 'notificaciones_cache_v3';
-const NOTIF_CACHE_TTL_MS = 30 * 1000;
+const NOTIF_CACHE_TTL_MS = 2 * 60 * 1000;
 
 const INITIAL_NOTIFICATIONS: Notificacion[] = [
   {
@@ -180,7 +181,7 @@ export const getNotificaciones = async (
           const firestoreNotifs: Notificacion[] = [];
 
           if (isAdmin) {
-            const q = query(colRef, orderBy('fechaCreacion', 'desc'));
+            const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(150));
             const snapshot = await getDocs(q);
 
             if (snapshot.empty) {
@@ -202,10 +203,14 @@ export const getNotificaciones = async (
           } else {
             const queriesToRun: Promise<any>[] = [];
             if (personaId) {
-              queriesToRun.push(getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId))));
+              queriesToRun.push(
+                getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(80)))
+              );
             }
             if (uid) {
-              queriesToRun.push(getDocs(query(colRef, where('destinatarioUid', '==', uid))));
+              queriesToRun.push(
+                getDocs(query(colRef, where('destinatarioUid', '==', uid), limit(80)))
+              );
             }
             if (queriesToRun.length > 0) {
               const results = await Promise.allSettled(queriesToRun);
@@ -425,19 +430,32 @@ export const subscribeNotificaciones = (
       unsubs.push(unsub);
     };
 
+    loadNotifStorage();
+    processAndEmit([]);
+
+    const handleLocalNotifEvent = () => {
+      processAndEmit([]);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('notificaciones_updated', handleLocalNotifEvent);
+    }
+
     if (isAdmin) {
-      attach(query(colRef, orderBy('fechaCreacion', 'desc')));
+      attach(query(colRef, orderBy('fechaCreacion', 'desc'), limit(150)));
     } else {
       if (personaId) {
-        attach(query(colRef, where('destinatarioPersonaId', '==', personaId)));
+        attach(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(80)));
       }
       if (uid) {
-        attach(query(colRef, where('destinatarioUid', '==', uid)));
+        attach(query(colRef, where('destinatarioUid', '==', uid), limit(80)));
       }
     }
 
     return () => {
       unsubs.forEach((fn) => fn());
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('notificaciones_updated', handleLocalNotifEvent);
+      }
     };
   } catch (err: any) {
     console.warn('Error configurando listener de notificaciones:', err.message || err);
