@@ -53,7 +53,7 @@ const CUADRANTES_STORAGE_KEY = 'cuadrantes_maestros_cache_v9';
 const SERVICIOS_STORAGE_KEY = 'cuadrantes_servicios_cache_v9';
 const CUADRANTES_TS_CACHE_KEY = 'cuadrantes_ts';
 const SERVICIOS_TS_CACHE_KEY = 'servicios_ts';
-const CUADRANTES_CACHE_TTL_MS = 5 * 60 * 1000;
+const CUADRANTES_CACHE_TTL_MS = 10 * 60 * 1000;
 
 // Caché en memoria para modo Sandbox / offline y reducción de lecturas Firestore
 let memoryCuadrantesCache: CuadranteMaestro[] = [];

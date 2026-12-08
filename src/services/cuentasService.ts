@@ -45,9 +45,20 @@ const CUENTAS_COLLECTION = 'cuentas';
 const AUTH_LINKS_COLLECTION = 'auth_links';
 const CUENTA_LOCKS_COLLECTION = 'cuenta_auth_locks';
 const CUENTAS_ADMIN_CACHE_KEY = 'cuentas_admin';
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const AUTH_LINK_CACHE_PREFIX = 'auth_link_';
+const CUENTA_SELF_CACHE_PREFIX = 'cuenta_self_';
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const AUTH_LINK_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const CUENTA_SELF_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export const OWNER_ADMIN_EMAIL = 'sarqsan2@gmail.com';
+
+export const isQuotaExceededError = (err: any): boolean => {
+  if (!err) return false;
+  if (err?.code === 'resource-exhausted') return true;
+  const msg = String(err?.message || err || '');
+  return /resource-exhausted|quota exceeded/i.test(msg);
+};
 
 export const sanitizeCuentaForFirestore = (cuenta: Partial<Cuenta>): Record<string, any> => {
   const c: Record<string, any> = { ...cuenta };
@@ -64,6 +75,22 @@ export const clearCuentasCache = () => {
   lastCuentasFetchTs = 0;
   inflightCuentasPromise = null;
   clearScopedCache(CUENTAS_ADMIN_CACHE_KEY);
+  clearScopedCache(AUTH_LINK_CACHE_PREFIX);
+  clearScopedCache(CUENTA_SELF_CACHE_PREFIX);
+  if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined') {
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const k = sessionStorage.key(i);
+        if (k && k.startsWith('app_last_access_synced_')) {
+          toRemove.push(k);
+        }
+      }
+      toRemove.forEach((k) => sessionStorage.removeItem(k));
+    } catch {
+      // Ignore storage errors
+    }
+  }
 };
 
 export const buildUsuarioPortalCredentials = (nombre: string, empleo: string) => {
@@ -185,15 +212,31 @@ export const getCuentas = async (forceRefresh: boolean = false): Promise<Cuenta[
  */
 export const resolveCuentaUidFromFirebaseUid = async (firebaseUid: string): Promise<string> => {
   if (!firebaseUid) return '';
+  const cachedLinked = readScopedCache<string>(
+    `${AUTH_LINK_CACHE_PREFIX}${firebaseUid}`,
+    AUTH_LINK_CACHE_TTL_MS,
+    firebaseUid
+  );
+  if (cachedLinked) {
+    return cachedLinked;
+  }
   try {
     const linkSnap = await getDoc(doc(db, AUTH_LINKS_COLLECTION, firebaseUid));
     if (linkSnap.exists()) {
       const data = linkSnap.data() as any;
       if (data?.cuentaUid && typeof data.cuentaUid === 'string') {
+        writeScopedCache(
+          `${AUTH_LINK_CACHE_PREFIX}${firebaseUid}`,
+          data.cuentaUid,
+          firebaseUid
+        );
         return data.cuentaUid;
       }
     }
-  } catch {
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      throw err;
+    }
     // Fallback to direct uid
   }
   return firebaseUid;
@@ -202,13 +245,49 @@ export const resolveCuentaUidFromFirebaseUid = async (firebaseUid: string): Prom
 /**
  * Obtiene una cuenta específica por su UID de cuenta (o resuelve enlace si corresponde).
  */
-export const getCuentaByUid = async (uid: string): Promise<Cuenta | null> => {
+export const getCuentaByUid = async (
+  uid: string,
+  options?: { forceRefresh?: boolean }
+): Promise<Cuenta | null> => {
   if (!uid) return null;
+
+  if (!options?.forceRefresh) {
+    const cachedSelf = readScopedCache<Cuenta>(
+      `${CUENTA_SELF_CACHE_PREFIX}${uid}`,
+      CUENTA_SELF_CACHE_TTL_MS,
+      uid
+    );
+    if (cachedSelf) {
+      if (memoryCuentasCache) {
+        const idx = memoryCuentasCache.findIndex((c) => c.uid === cachedSelf.uid || c.id === cachedSelf.uid);
+        if (idx >= 0) memoryCuentasCache[idx] = cachedSelf;
+        else memoryCuentasCache.push(cachedSelf);
+      }
+      return cachedSelf;
+    }
+  }
+
   try {
+    // Si ya conocemos el vínculo /auth_links/{uid} -> cuentaUid, ir directamente a cuentas/{linkedUid}
+    const cachedLinkedUid = !options?.forceRefresh
+      ? readScopedCache<string>(`${AUTH_LINK_CACHE_PREFIX}${uid}`, AUTH_LINK_CACHE_TTL_MS, uid)
+      : null;
+
+    if (cachedLinkedUid && cachedLinkedUid !== uid) {
+      const linkedDirectSnap = await getDoc(doc(db, CUENTAS_COLLECTION, cachedLinkedUid));
+      if (linkedDirectSnap.exists()) {
+        const cuenta = { id: linkedDirectSnap.id, ...(linkedDirectSnap.data() as Omit<Cuenta, 'id'>) };
+        writeScopedCache(`${CUENTA_SELF_CACHE_PREFIX}${uid}`, cuenta, uid);
+        return cuenta;
+      }
+      clearScopedCache(`${AUTH_LINK_CACHE_PREFIX}${uid}`);
+    }
+
     const docRef = doc(db, CUENTAS_COLLECTION, uid);
     const docSnap = await getDoc(docRef);
     if (docSnap.exists()) {
       const cuenta = { id: docSnap.id, ...(docSnap.data() as Omit<Cuenta, 'id'>) };
+      writeScopedCache(`${CUENTA_SELF_CACHE_PREFIX}${uid}`, cuenta, uid);
       if (memoryCuentasCache) {
         const idx = memoryCuentasCache.findIndex((c) => c.uid === uid || c.id === uid);
         if (idx >= 0) memoryCuentasCache[idx] = cuenta;
@@ -221,15 +300,27 @@ export const getCuentaByUid = async (uid: string): Promise<Cuenta | null> => {
     if (linkedUid && linkedUid !== uid) {
       const linkedSnap = await getDoc(doc(db, CUENTAS_COLLECTION, linkedUid));
       if (linkedSnap.exists()) {
-        return { id: linkedSnap.id, ...(linkedSnap.data() as Omit<Cuenta, 'id'>) };
+        const cuenta = { id: linkedSnap.id, ...(linkedSnap.data() as Omit<Cuenta, 'id'>) };
+        writeScopedCache(`${CUENTA_SELF_CACHE_PREFIX}${uid}`, cuenta, uid);
+        return cuenta;
       }
     }
 
     return null;
   } catch (error) {
     console.warn('Error leyendo cuenta de Firestore por UID:', error);
-    if (memoryCuentasCache) {
-      return memoryCuentasCache.find((c) => c.uid === uid || c.id === uid) || null;
+    const memMatch = memoryCuentasCache?.find((c) => c.uid === uid || c.id === uid) || null;
+    if (memMatch) return memMatch;
+
+    const staleSelf = readScopedCache<Cuenta>(
+      `${CUENTA_SELF_CACHE_PREFIX}${uid}`,
+      Number.MAX_SAFE_INTEGER,
+      uid
+    );
+    if (staleSelf) return staleSelf;
+
+    if (isQuotaExceededError(error)) {
+      throw error;
     }
     return null;
   }
@@ -604,6 +695,8 @@ export const actualizarCredencialesUsuario = async (
       throw fsErr;
     }
   }
+
+  clearScopedCache(CUENTA_SELF_CACHE_PREFIX);
 
   if (memoryCuentasCache && cuentaExistente) {
     const idx = memoryCuentasCache.findIndex(
@@ -987,6 +1080,7 @@ export const toggleEstadoCuenta = async (
 
   const docRef = doc(db, CUENTAS_COLLECTION, uid);
   await setDoc(docRef, { activo: nuevoEstado }, { merge: true });
+  clearScopedCache(CUENTA_SELF_CACHE_PREFIX);
 
   if (memoryCuentasCache) {
     const idx = memoryCuentasCache.findIndex((c) => c.uid === uid || c.id === uid);
@@ -1012,13 +1106,29 @@ export const toggleEstadoCuenta = async (
 };
 
 export const actualizarUltimoAcceso = async (uid: string): Promise<void> => {
+  const syncKey = `app_last_access_synced_${uid}`;
+  if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined') {
+    try {
+      if (sessionStorage.getItem(syncKey)) return;
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }
   try {
     const docRef = doc(db, CUENTAS_COLLECTION, uid);
-    await setDoc(docRef, { ultimoAcceso: new Date().toISOString() }, { merge: true });
+    const now = new Date().toISOString();
+    await setDoc(docRef, { ultimoAcceso: now }, { merge: true });
+    if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined') {
+      try {
+        sessionStorage.setItem(syncKey, '1');
+      } catch {
+        // Ignore sessionStorage errors
+      }
+    }
     if (memoryCuentasCache) {
       const idx = memoryCuentasCache.findIndex((c) => c.uid === uid || c.id === uid);
       if (idx >= 0) {
-        memoryCuentasCache[idx].ultimoAcceso = new Date().toISOString();
+        memoryCuentasCache[idx].ultimoAcceso = now;
       }
     }
   } catch {
@@ -1348,6 +1458,8 @@ export const asignarPasswordCuentaAdmin = async (
     requiereCambioCredenciales: requiereCambio,
   };
   delete (actualizada as any).password;
+
+  clearScopedCache(CUENTA_SELF_CACHE_PREFIX);
 
   if (memoryCuentasCache) {
     const idx = memoryCuentasCache.findIndex((c) => c.uid === uid || c.id === uid);

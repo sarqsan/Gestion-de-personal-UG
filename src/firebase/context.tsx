@@ -15,6 +15,7 @@ import {
   actualizarUltimoAcceso,
   autenticarUsuarioPorCredenciales,
   clearCuentasCache,
+  isQuotaExceededError,
 } from '../services/cuentasService';
 import {
   getPersonaById,
@@ -59,6 +60,9 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const QUOTA_EXCEEDED_USER_MSG =
+  'Límite diario gratuito de lecturas de Firestore alcanzado (50.000 lecturas/día). La cuota se restablece automáticamente a las 09:00 (hora peninsular española / 00:00 hora del Pacífico).';
+
 const purgeCachedLocalStorage = () => {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
   try {
@@ -94,6 +98,11 @@ const purgeCachedLocalStorage = () => {
   }
 };
 
+type LoadUserResult = {
+  status: 'ok' | 'unauthorized' | 'quota_exceeded' | 'error';
+  cuenta: Cuenta | null;
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [currentCuenta, setCurrentCuenta] = useState<Cuenta | null>(null);
@@ -103,7 +112,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const loadUserData = async (user: FirebaseUser): Promise<Cuenta | null> => {
+  const loadUserData = async (user: FirebaseUser): Promise<LoadUserResult> => {
     try {
       let cuenta = await getCuentaByUid(user.uid);
       const userEmail = (user.email || '').trim().toLowerCase();
@@ -138,33 +147,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCurrentPersona(null);
         setPreviewPersona(null);
         setPersonas([]);
-        return null;
+        return { status: 'unauthorized', cuenta: null };
       }
 
       setCurrentCuenta(cuenta);
-      await actualizarUltimoAcceso(cuenta.uid);
+      actualizarUltimoAcceso(cuenta.uid).catch(() => {});
 
       let persona: Persona | null = null;
       if (cuenta.personaId) {
-        persona = await getPersonaById(cuenta.personaId);
+        try {
+          persona = await getPersonaById(cuenta.personaId);
+        } catch (pErr) {
+          if (isQuotaExceededError(pErr)) {
+            setAuthError(QUOTA_EXCEEDED_USER_MSG);
+          }
+        }
       }
       setCurrentPersona(persona);
 
       const isAdminUser = cuenta.rol === 'ADMIN';
       const userTipoServicio = cuenta.tipoServicio || persona?.tipoServicio || 'GUARDIA';
-      const personList = isAdminUser
-        ? await getPersonas({ activoOnly: true })
-        : await getPersonasPublicas(cuenta.personaId, false, userTipoServicio);
-      setPersonas(personList || []);
+      try {
+        const personList = isAdminUser
+          ? await getPersonas({ activoOnly: true })
+          : await getPersonasPublicas(cuenta.personaId, false, userTipoServicio);
+        setPersonas(personList || []);
+      } catch (listErr) {
+        if (isQuotaExceededError(listErr)) {
+          console.warn('Cuota alcanzada cargando listado de personal:', listErr);
+          setAuthError(QUOTA_EXCEEDED_USER_MSG);
+        } else {
+          console.warn('Error cargando listado de personal:', listErr);
+        }
+      }
 
       initFCMClient(cuenta.uid).catch((err) => {
         console.warn('FCM client init diferido:', err);
       });
 
-      return cuenta;
+      return { status: 'ok', cuenta };
     } catch (error) {
+      if (isQuotaExceededError(error)) {
+        console.warn('Cuota diaria de Firestore alcanzada en loadUserData:', error);
+        setAuthError(QUOTA_EXCEEDED_USER_MSG);
+        return { status: 'quota_exceeded', cuenta: null };
+      }
       console.warn('Error cargando datos de usuario:', error);
-      return null;
+      return { status: 'error', cuenta: null };
     }
   };
 
@@ -183,8 +212,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         if (user) {
           setFirebaseUser(user);
-          const loaded = await loadUserData(user);
-          if (!loaded) {
+          const result = await loadUserData(user);
+          if (result.status === 'unauthorized') {
             const isBootstrapOwner =
               !user.isAnonymous &&
               (user.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL &&
@@ -224,8 +253,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthError(null);
       const provider = new GoogleAuthProvider();
       const cred = await signInWithPopup(auth, provider);
-      const loaded = await loadUserData(cred.user);
-      if (!loaded) {
+      const result = await loadUserData(cred.user);
+      if (result.status === 'quota_exceeded') {
+        setFirebaseUser(cred.user);
+        setAuthError(QUOTA_EXCEEDED_USER_MSG);
+        return { success: false, message: QUOTA_EXCEEDED_USER_MSG };
+      }
+      if (!result.cuenta) {
         await fbSignOut(auth);
         setFirebaseUser(null);
         const msg = 'Tu cuenta de Google no está autorizada para acceder como Administrador.';

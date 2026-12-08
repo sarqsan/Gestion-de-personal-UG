@@ -16,10 +16,16 @@ import { Notificacion, TipoNotificacion, Empleo, TipoServicio } from '../types';
 import { enviarPushParaNotificacion } from './pushNotificationService';
 import { registrarDispositivoFCM } from './fcmTokenService';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
+import {
+  readScopedTimestamp,
+  writeScopedTimestamp,
+  clearScopedCache,
+} from '../utils/cacheTimestampHelper';
 
 const NOTIFICACIONES_COLLECTION = 'notificaciones';
 const NOTIFICACIONES_STORAGE_KEY = 'notificaciones_cache_v3';
-const NOTIF_CACHE_TTL_MS = 2 * 60 * 1000;
+const NOTIF_TS_CACHE_KEY = 'notifs_ts';
+const NOTIF_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const INITIAL_NOTIFICATIONS: Notificacion[] = [
   {
@@ -44,6 +50,7 @@ export const clearNotificacionesCache = () => {
   memoryNotificacionesCache = [...INITIAL_NOTIFICATIONS];
   lastNotifFetchTs = 0;
   inflightNotifPromise = null;
+  clearScopedCache(NOTIF_TS_CACHE_KEY);
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     try {
       localStorage.removeItem(NOTIFICACIONES_STORAGE_KEY);
@@ -170,8 +177,10 @@ export const getNotificaciones = async (
 ): Promise<Notificacion[]> => {
   loadNotifStorage();
 
+  const scopedTs = readScopedTimestamp(NOTIF_TS_CACHE_KEY, uid || undefined);
+  const effectiveLastTs = Math.max(lastNotifFetchTs, scopedTs);
   const shouldFetch =
-    forceRefresh || Date.now() - lastNotifFetchTs >= NOTIF_CACHE_TTL_MS || lastNotifFetchTs === 0;
+    forceRefresh || Date.now() - effectiveLastTs >= NOTIF_CACHE_TTL_MS || effectiveLastTs === 0;
 
   if (shouldFetch) {
     if (!inflightNotifPromise) {
@@ -179,10 +188,12 @@ export const getNotificaciones = async (
         try {
           const colRef = collection(db, NOTIFICACIONES_COLLECTION);
           const firestoreNotifs: Notificacion[] = [];
+          let fetchSucceeded = false;
 
           if (isAdmin) {
-            const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(150));
+            const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(50));
             const snapshot = await getDocs(q);
+            fetchSucceeded = true;
 
             if (snapshot.empty) {
               if (memoryNotificacionesCache.length === 0) {
@@ -204,12 +215,12 @@ export const getNotificaciones = async (
             const queriesToRun: Promise<any>[] = [];
             if (personaId) {
               queriesToRun.push(
-                getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(80)))
+                getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(25)))
               );
             }
             if (uid) {
               queriesToRun.push(
-                getDocs(query(colRef, where('destinatarioUid', '==', uid), limit(80)))
+                getDocs(query(colRef, where('destinatarioUid', '==', uid), limit(25)))
               );
             }
             if (queriesToRun.length > 0) {
@@ -229,6 +240,7 @@ export const getNotificaciones = async (
                 }
               });
               if (!anySuccess && lastErr) throw lastErr;
+              fetchSucceeded = anySuccess;
               firestoreNotifs.push(...byId.values());
             }
           }
@@ -258,8 +270,12 @@ export const getNotificaciones = async (
             memoryNotificacionesCache = Array.from(mergedMap.values()).sort(
               (a, b) => new Date(b.fechaCreacion || 0).getTime() - new Date(a.fechaCreacion || 0).getTime()
             );
-            lastNotifFetchTs = Date.now();
             saveNotifStorage(false);
+          }
+
+          if (fetchSucceeded) {
+            lastNotifFetchTs = Date.now();
+            writeScopedTimestamp(NOTIF_TS_CACHE_KEY, lastNotifFetchTs, uid || undefined);
           }
         } catch (err: any) {
           if (err?.code === 'resource-exhausted') {
@@ -421,6 +437,8 @@ export const subscribeNotificaciones = (
           snapshot.forEach((docSnap) => {
             firestoreNotifs.push(docSnap.data() as Notificacion);
           });
+          lastNotifFetchTs = Date.now();
+          writeScopedTimestamp(NOTIF_TS_CACHE_KEY, lastNotifFetchTs, uid || undefined);
           processAndEmit(firestoreNotifs);
         },
         (err) => {
@@ -441,13 +459,13 @@ export const subscribeNotificaciones = (
     }
 
     if (isAdmin) {
-      attach(query(colRef, orderBy('fechaCreacion', 'desc'), limit(150)));
+      attach(query(colRef, orderBy('fechaCreacion', 'desc'), limit(50)));
     } else {
       if (personaId) {
-        attach(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(80)));
+        attach(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(25)));
       }
       if (uid) {
-        attach(query(colRef, where('destinatarioUid', '==', uid), limit(80)));
+        attach(query(colRef, where('destinatarioUid', '==', uid), limit(25)));
       }
     }
 

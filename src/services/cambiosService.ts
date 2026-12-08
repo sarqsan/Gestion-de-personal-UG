@@ -28,18 +28,29 @@ import { getServiciosByCuadranteId, aplicarCambioServiciosAutorizado, getCuadran
 import { getPersonas } from './personasService';
 import { Patrulla } from '../types/patrullaTypes';
 import { getPatrullas, sustituirPatrulla } from './patrullaService';
+import {
+  readScopedTimestamp,
+  writeScopedTimestamp,
+  readScopedTimestampMap,
+  writeScopedTimestampMap,
+  clearScopedCache,
+} from '../utils/cacheTimestampHelper';
 
 const SOLICITUDES_COLLECTION = 'solicitudes_cambio';
 const DOCUMENTOS_FIRMA_COLLECTION = 'documentos_cambios_firmados';
 const SOLICITUDES_STORAGE_KEY = 'solicitudes_cambio_store_v2';
 const DOCS_STORAGE_KEY = 'documentos_cambios_firmados_store_v2';
-const CAMBIOS_CACHE_TTL_MS = 2 * 60 * 1000;
+const SOLICITUDES_TS_CACHE_KEY = 'solicitudes_ts';
+const DOCS_TS_CACHE_KEY = 'documentos_ts';
+const DOCS_PERSONA_TS_CACHE_KEY = 'documentos_persona_ts';
+const CAMBIOS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 // Caché en memoria para entorno de desarrollo / fallback
 let memorySolicitudesCache: SolicitudCambio[] = [];
 let memoryDocumentosFirmadosCache: DocumentoCambioFirmado[] = [];
 const lastSolicitudesFetchTsByScope = new Map<string, number>();
 let lastDocumentosFetchTs = 0;
+const lastDocsPersonaFetchTs = new Map<string, number>();
 const inflightSolicitudesPromises = new Map<string, Promise<SolicitudCambio[]>>();
 let inflightDocumentosPromise: Promise<DocumentoCambioFirmado[]> | null = null;
 
@@ -48,8 +59,12 @@ export const clearCambiosCache = () => {
   memoryDocumentosFirmadosCache = [];
   lastSolicitudesFetchTsByScope.clear();
   lastDocumentosFetchTs = 0;
+  lastDocsPersonaFetchTs.clear();
   inflightSolicitudesPromises.clear();
   inflightDocumentosPromise = null;
+  clearScopedCache(SOLICITUDES_TS_CACHE_KEY);
+  clearScopedCache(DOCS_TS_CACHE_KEY);
+  clearScopedCache(DOCS_PERSONA_TS_CACHE_KEY);
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     try {
       localStorage.removeItem(SOLICITUDES_STORAGE_KEY);
@@ -2628,10 +2643,16 @@ export const getSolicitudesCambio = async (
       })
       .sort((a, b) => new Date(b.fechaSolicitud).getTime() - new Date(a.fechaSolicitud).getTime());
 
-  const lastScopeTs = lastSolicitudesFetchTsByScope.get(scopeKey) || 0;
+  const persistedTsMap = readScopedTimestampMap(SOLICITUDES_TS_CACHE_KEY);
+  const lastScopeTs = Math.max(
+    lastSolicitudesFetchTsByScope.get(scopeKey) || 0,
+    persistedTsMap[scopeKey] || 0,
+    lastSolicitudesFetchTsByScope.get('ALL:ALL') || 0,
+    persistedTsMap['ALL:ALL'] || 0
+  );
   if (
     !forceRefresh &&
-    memorySolicitudesCache.length > 0 &&
+    lastScopeTs > 0 &&
     Date.now() - lastScopeTs < CAMBIOS_CACHE_TTL_MS
   ) {
     return filterList(memorySolicitudesCache);
@@ -2647,19 +2668,20 @@ export const getSolicitudesCambio = async (
     try {
       const colRef = collection(db, SOLICITUDES_COLLECTION);
       const firestoreItems: SolicitudCambio[] = [];
+      let fetchSucceeded = false;
 
       if (personaId || tipoServicio) {
         const queriesToRun: Promise<any>[] = [];
         if (personaId) {
           queriesToRun.push(
-            getDocs(query(colRef, where('solicitantePersonaId', '==', personaId), limit(100)))
+            getDocs(query(colRef, where('solicitantePersonaId', '==', personaId), limit(35)))
           );
           queriesToRun.push(
-            getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(100)))
+            getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(35)))
           );
         } else if (tipoServicio) {
           queriesToRun.push(
-            getDocs(query(colRef, where('tipoServicio', '==', tipoServicio), limit(200)))
+            getDocs(query(colRef, where('tipoServicio', '==', tipoServicio), limit(80)))
           );
         }
 
@@ -2679,10 +2701,12 @@ export const getSolicitudesCambio = async (
           }
         });
         if (!anySuccess && lastErr) throw lastErr;
+        fetchSucceeded = anySuccess;
         firestoreItems.push(...byId.values());
       } else {
-        const q = query(colRef, orderBy('fechaSolicitud', 'desc'), limit(250));
+        const q = query(colRef, orderBy('fechaSolicitud', 'desc'), limit(80));
         const snapshot = await getDocs(q);
+        fetchSucceeded = true;
         snapshot.forEach((docSnap) => {
           const d = docSnap.data() as SolicitudCambio;
           firestoreItems.push(d);
@@ -2713,7 +2737,14 @@ export const getSolicitudesCambio = async (
       memorySolicitudesCache = Array.from(mergedMap.values()).sort(
         (a, b) => new Date(b.fechaSolicitud || 0).getTime() - new Date(a.fechaSolicitud || 0).getTime()
       );
-      lastSolicitudesFetchTsByScope.set(scopeKey, Date.now());
+      if (fetchSucceeded) {
+        const now = Date.now();
+        lastSolicitudesFetchTsByScope.set(scopeKey, now);
+        writeScopedTimestampMap(SOLICITUDES_TS_CACHE_KEY, {
+          ...readScopedTimestampMap(SOLICITUDES_TS_CACHE_KEY),
+          [scopeKey]: now,
+        });
+      }
       saveLocalCache(false);
     } catch (err: any) {
       if (err?.code === 'resource-exhausted') {
@@ -2741,6 +2772,7 @@ export const subscribeSolicitudesCambio = (
   tipoServicio?: TipoServicio,
   personaId?: string
 ): (() => void) => {
+  const scopeKey = `${tipoServicio || 'ALL'}:${personaId || 'ALL'}`;
   const emitCached = () => {
     loadLocalCache();
     const resultado = memorySolicitudesCache
@@ -2790,6 +2822,12 @@ export const subscribeSolicitudesCambio = (
     memorySolicitudesCache = Array.from(mergedMap.values()).sort(
       (a, b) => new Date(b.fechaSolicitud || 0).getTime() - new Date(a.fechaSolicitud || 0).getTime()
     );
+    const now = Date.now();
+    lastSolicitudesFetchTsByScope.set(scopeKey, now);
+    writeScopedTimestampMap(SOLICITUDES_TS_CACHE_KEY, {
+      ...readScopedTimestampMap(SOLICITUDES_TS_CACHE_KEY),
+      [scopeKey]: now,
+    });
     saveLocalCache(false);
     emitCached();
   };
@@ -2816,12 +2854,12 @@ export const subscribeSolicitudesCambio = (
     };
 
     if (personaId) {
-      attach(query(colRef, where('solicitantePersonaId', '==', personaId), limit(100)));
-      attach(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(100)));
+      attach(query(colRef, where('solicitantePersonaId', '==', personaId), limit(35)));
+      attach(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(35)));
     } else if (tipoServicio) {
-      attach(query(colRef, where('tipoServicio', '==', tipoServicio), limit(200)));
+      attach(query(colRef, where('tipoServicio', '==', tipoServicio), limit(80)));
     } else {
-      attach(query(colRef, orderBy('fechaSolicitud', 'desc'), limit(250)));
+      attach(query(colRef, orderBy('fechaSolicitud', 'desc'), limit(80)));
     }
 
     return () => {
@@ -3760,10 +3798,14 @@ export const getDocumentoFirmado = async (
 export const getDocumentosFirmados = async (forceRefresh: boolean = false): Promise<DocumentoCambioFirmado[]> => {
   loadLocalCache();
 
+  const effectiveDocsTs = Math.max(
+    lastDocumentosFetchTs,
+    readScopedTimestamp(DOCS_TS_CACHE_KEY)
+  );
   if (
     !forceRefresh &&
-    memoryDocumentosFirmadosCache.length > 0 &&
-    Date.now() - lastDocumentosFetchTs < CAMBIOS_CACHE_TTL_MS
+    effectiveDocsTs > 0 &&
+    Date.now() - effectiveDocsTs < CAMBIOS_CACHE_TTL_MS
   ) {
     return [...memoryDocumentosFirmadosCache].sort(
       (a, b) => new Date(b.fechaEmision).getTime() - new Date(a.fechaEmision).getTime()
@@ -3779,16 +3821,17 @@ export const getDocumentosFirmados = async (forceRefresh: boolean = false): Prom
       const q = query(
         collection(db, DOCUMENTOS_FIRMA_COLLECTION),
         orderBy('fechaEmision', 'desc'),
-        limit(100)
+        limit(60)
       );
       const snapshot = await getDocs(q);
       const docsFromFirestore: DocumentoCambioFirmado[] = [];
       snapshot.forEach((d) => docsFromFirestore.push(d.data() as DocumentoCambioFirmado));
       if (docsFromFirestore.length > 0) {
         memoryDocumentosFirmadosCache = docsFromFirestore;
-        lastDocumentosFetchTs = Date.now();
         saveLocalCache(false);
       }
+      lastDocumentosFetchTs = Date.now();
+      writeScopedTimestamp(DOCS_TS_CACHE_KEY, lastDocumentosFetchTs);
     } catch (err: any) {
       if (err?.code === 'resource-exhausted') {
         console.warn('Cuota temporal alcanzada leyendo documentos firmados:', err.message);
@@ -3812,14 +3855,33 @@ export const getDocumentosFirmados = async (forceRefresh: boolean = false): Prom
  * Obtiene los documentos firmados donde interviene una persona concreta (como solicitante o destinatario)
  */
 export const getDocumentosFirmadosByPersonaId = async (
-  personaId: string
+  personaId: string,
+  forceRefresh: boolean = false
 ): Promise<DocumentoCambioFirmado[]> => {
   loadLocalCache();
+  const persistedPersonaTs = readScopedTimestampMap(DOCS_PERSONA_TS_CACHE_KEY);
+  const lastPersonaTs = Math.max(
+    lastDocsPersonaFetchTs.get(personaId) || 0,
+    persistedPersonaTs[personaId] || 0,
+    lastDocumentosFetchTs,
+    readScopedTimestamp(DOCS_TS_CACHE_KEY)
+  );
+
+  if (
+    !forceRefresh &&
+    lastPersonaTs > 0 &&
+    Date.now() - lastPersonaTs < CAMBIOS_CACHE_TTL_MS
+  ) {
+    return memoryDocumentosFirmadosCache
+      .filter((d) => d.personaA.id === personaId || d.personaB.id === personaId)
+      .sort((a, b) => new Date(b.fechaEmision).getTime() - new Date(a.fechaEmision).getTime());
+  }
+
   try {
     const colRef = collection(db, DOCUMENTOS_FIRMA_COLLECTION);
     const [resA, resB] = await Promise.allSettled([
-      getDocs(query(colRef, where('personaA.id', '==', personaId))),
-      getDocs(query(colRef, where('personaB.id', '==', personaId))),
+      getDocs(query(colRef, where('personaA.id', '==', personaId), limit(50))),
+      getDocs(query(colRef, where('personaB.id', '==', personaId), limit(50))),
     ]);
 
     const mergedMap = new Map<string, DocumentoCambioFirmado>();
@@ -3827,8 +3889,10 @@ export const getDocumentosFirmadosByPersonaId = async (
       if (d?.id) mergedMap.set(d.id, d);
     });
 
+    let anySuccess = false;
     for (const res of [resA, resB]) {
       if (res.status === 'fulfilled') {
+        anySuccess = true;
         res.value.forEach((docSnap) => {
           const item = docSnap.data() as DocumentoCambioFirmado;
           if (item?.id) mergedMap.set(item.id, item);
@@ -3839,6 +3903,14 @@ export const getDocumentosFirmadosByPersonaId = async (
     memoryDocumentosFirmadosCache = Array.from(mergedMap.values()).sort(
       (a, b) => new Date(b.fechaEmision).getTime() - new Date(a.fechaEmision).getTime()
     );
+    if (anySuccess) {
+      const now = Date.now();
+      lastDocsPersonaFetchTs.set(personaId, now);
+      writeScopedTimestampMap(DOCS_PERSONA_TS_CACHE_KEY, {
+        ...readScopedTimestampMap(DOCS_PERSONA_TS_CACHE_KEY),
+        [personaId]: now,
+      });
+    }
     saveLocalCache(false);
   } catch (err: any) {
     console.warn('Lectura de documentos firmados de usuario diferida:', err?.message || err);

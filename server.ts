@@ -5,7 +5,17 @@ import { createServer as createViteServer } from 'vite';
 
 const app = express();
 app.disable('x-powered-by');
-const PORT = Number(process.env.PORT) || 3000;
+const getArgValue = (flag: string): string | undefined => {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const prefix = `${flag}=`;
+  const eqArg = process.argv.find((arg) => arg.startsWith(prefix));
+  return eqArg ? eqArg.slice(prefix.length) : undefined;
+};
+const PORT = Number(getArgValue('--port')) || Number(process.env.PORT) || 3000;
+const HOST = getArgValue('--host') || '0.0.0.0';
 
 app.use(express.json({ limit: '10mb' }));
 
@@ -434,8 +444,8 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Servidor unificado activo en http://0.0.0.0:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`Servidor unificado activo en http://${HOST}:${PORT}`);
   });
 }
 

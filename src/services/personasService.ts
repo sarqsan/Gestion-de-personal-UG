@@ -29,7 +29,7 @@ import {
 
 const PERSONAS_COLLECTION = 'personas';
 const DIRECTORIO_OPERATIVO_COLLECTION = 'directorio_operativo';
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_TTL_MS = 10 * 60 * 1000;
 const PERSONAS_ADMIN_CACHE_KEY = 'personas_admin';
 const DIRECTORIO_CACHE_PREFIX = 'directorio_';
 const PERSONA_BY_ID_CACHE_PREFIX = 'persona_';
@@ -228,13 +228,23 @@ export const getPersonasPublicas = async (
         }
         return list;
       } catch (err: any) {
+        const staleDir = readScopedCache<Persona[]>(
+          `${DIRECTORIO_CACHE_PREFIX}${scopeKey}`,
+          Number.MAX_SAFE_INTEGER
+        );
+        if (staleDir && staleDir.length > 0) {
+          return staleDir;
+        }
+        if (cached?.data && cached.data.length > 0) {
+          return cached.data;
+        }
         if (err?.code === 'resource-exhausted') {
           throw new Error(
             'Límite temporal de lecturas alcanzado en la base de datos. Inténtalo de nuevo en unos instantes.'
           );
         }
         console.warn('Error leyendo directorio operativo:', err?.message || err);
-        return cached?.data || [];
+        return [];
       } finally {
         inflightDirectorioPromises.delete(scopeKey);
       }
@@ -346,7 +356,16 @@ export const getPersonas = async (options?: {
       } else {
         console.warn('Lectura Firestore diferida (usando memoria):', error.message || error);
       }
-      return getSandboxPersonas();
+      const sandbox = getSandboxPersonas();
+      if (sandbox.length > 0) return sandbox;
+      const staleAdminPersonas = readScopedCache<Persona[]>(
+        PERSONAS_ADMIN_CACHE_KEY,
+        Number.MAX_SAFE_INTEGER
+      );
+      if (staleAdminPersonas && staleAdminPersonas.length > 0) {
+        return staleAdminPersonas;
+      }
+      return [];
     } finally {
       inflightPersonasPromise = null;
     }
