@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Header } from '../common/Header';
 import { Sidebar, AdminTab } from '../common/Sidebar';
 import { MobileNav } from '../common/MobileNav';
-import { Persona, Cuenta, AuditLog, StatsPersonal, RolUsuario, TipoServicio } from '../../types';
+import { Persona, Cuenta, AuditLog, StatsPersonal, RolUsuario, TipoServicio, SolicitudCambio } from '../../types';
+import { SolicitudAusenciaUS } from '../../types/usTypes';
 import {
   getPersonas,
   crearPersona,
@@ -20,6 +21,8 @@ import {
   toggleEstadoCuenta,
   buildUsuarioPortalCredentials,
 } from '../../services/cuentasService';
+import { subscribeSolicitudesCambio } from '../../services/cambiosService';
+import { subscribeAusenciasUS } from '../../services/ausenciasUSService';
 import { getAuditLogs, registrarAccionAudit } from '../../services/auditService';
 import { useAuth } from '../../firebase/context';
 import { PersonaFormModal } from '../personal/PersonaFormModal';
@@ -77,6 +80,8 @@ export const AdminLayout: React.FC = () => {
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [cuentas, setCuentas] = useState<Cuenta[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [solicitudesCambio, setSolicitudesCambio] = useState<SolicitudCambio[]>([]);
+  const [solicitudesAusenciaUS, setSolicitudesAusenciaUS] = useState<SolicitudAusenciaUS[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Modal for new persona from top action
@@ -198,6 +203,13 @@ export const AdminLayout: React.FC = () => {
     fetchAllData();
     verificarAvisoProgramado();
 
+    const unsubscribeSolicitudes = subscribeSolicitudesCambio((sols) => {
+      setSolicitudesCambio(sols);
+    });
+    const unsubscribeAusenciasUS = subscribeAusenciasUS((aus) => {
+      setSolicitudesAusenciaUS(aus);
+    });
+
     const handleAvisoUpdate = () => {
       verificarAvisoProgramado();
     };
@@ -205,6 +217,8 @@ export const AdminLayout: React.FC = () => {
     window.addEventListener('focus', handleAvisoUpdate);
 
     return () => {
+      unsubscribeSolicitudes();
+      unsubscribeAusenciasUS();
       window.removeEventListener('aviso_programado_updated', handleAvisoUpdate);
       window.removeEventListener('focus', handleAvisoUpdate);
     };
@@ -463,6 +477,8 @@ export const AdminLayout: React.FC = () => {
                     cuentas={cuentasFiltradas}
                     stats={stats}
                     recentLogs={auditLogs}
+                    solicitudesCambioProp={solicitudesCambio}
+                    solicitudesAusenciaUSProp={solicitudesAusenciaUS}
                     onSelectTab={setActiveTab}
                     onOpenNewPersonaModal={() => setIsNewPersonaModalOpen(false)}
                     adminInfo={adminInfo}

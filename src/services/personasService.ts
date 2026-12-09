@@ -29,7 +29,7 @@ import {
 
 const PERSONAS_COLLECTION = 'personas';
 const DIRECTORIO_OPERATIVO_COLLECTION = 'directorio_operativo';
-const CACHE_TTL_MS = 10 * 60 * 1000;
+const CACHE_TTL_MS = 4 * 60 * 60 * 1000;
 const PERSONAS_ADMIN_CACHE_KEY = 'personas_admin';
 const DIRECTORIO_CACHE_PREFIX = 'directorio_';
 const PERSONA_BY_ID_CACHE_PREFIX = 'persona_';

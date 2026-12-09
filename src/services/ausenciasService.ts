@@ -35,7 +35,7 @@ import {
 const INCIDENCIAS_COLLECTION = 'incidencias_ausencia';
 const INCIDENCIAS_STORAGE_KEY = 'incidencias_ausencia_cache_v2';
 const INCIDENCIAS_TS_CACHE_KEY = 'incidencias_ts';
-const INCIDENCIAS_CACHE_TTL_MS = 5 * 60 * 1000;
+const INCIDENCIAS_CACHE_TTL_MS = 30 * 60 * 1000;
 
 // Caché en memoria para entorno de desarrollo / fallback
 let memoryIncidenciasCache: IncidenciaAusencia[] = [];

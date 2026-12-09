@@ -2,6 +2,9 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   connectFirestoreEmulator,
   setLogLevel,
   type Firestore,
@@ -446,8 +449,30 @@ export const auth = getAuth(app);
 
 // Use custom firestore databaseId if specified in the config, falling back to PRODUCTION_DATABASE_ID
 const dbId = (firebaseConfigJson as any).firestoreDatabaseId || PRODUCTION_DATABASE_ID;
-const rawFirestoreDb =
-  dbId && dbId !== '(default)' ? getFirestore(app, dbId) : getFirestore(app);
+const createFirestoreDb = (): Firestore => {
+  const effectiveDbId = dbId && dbId !== '(default)' ? dbId : undefined;
+  if (
+    FIREBASE_RUNTIME_ENV.envType !== 'NODE_TSX_TEST' &&
+    typeof window !== 'undefined' &&
+    typeof indexedDB !== 'undefined'
+  ) {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        effectiveDbId
+      );
+    } catch {
+      // Fallback si la instancia ya estaba inicializada o IndexedDB no está disponible
+    }
+  }
+  return effectiveDbId ? getFirestore(app, effectiveDbId) : getFirestore(app);
+};
+const rawFirestoreDb = createFirestoreDb();
 
 // En Node/tsx exclusivamente (envType === 'NODE_TSX_TEST'), redirigimos al endpoint local aislado
 // antes de que Firestore inicie cualquier conexión con firestore.googleapis.com.

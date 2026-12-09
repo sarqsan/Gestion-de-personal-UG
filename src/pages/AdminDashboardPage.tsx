@@ -65,6 +65,8 @@ interface AdminDashboardPageProps {
   cuentas: Cuenta[];
   stats: StatsPersonal;
   recentLogs: AuditLog[];
+  solicitudesCambioProp?: SolicitudCambio[];
+  solicitudesAusenciaUSProp?: SolicitudAusenciaUS[];
   onSelectTab: (tab: AdminTab) => void;
   onOpenNewPersonaModal: () => void;
   adminInfo: { uid: string; nombre: string; rol?: string };
@@ -79,6 +81,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   cuentas,
   stats,
   recentLogs,
+  solicitudesCambioProp,
+  solicitudesAusenciaUSProp,
   onSelectTab,
   adminInfo,
   onRefreshPersonal,
@@ -87,11 +91,16 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 }) => {
   const [cuadranteActivo, setCuadranteActivo] = useState<CuadranteMaestro | null>(null);
   const [servicios, setServicios] = useState<ServicioDia[]>([]);
-  const [solicitudes, setSolicitudes] = useState<SolicitudCambio[]>([]);
-  const [solicitudesUS, setSolicitudesUS] = useState<SolicitudAusenciaUS[]>([]);
+  const [solicitudesLocal, setSolicitudesLocal] = useState<SolicitudCambio[]>([]);
+  const [solicitudesUSLocal, setSolicitudesUSLocal] = useState<SolicitudAusenciaUS[]>([]);
   const [incidencias, setIncidencias] = useState<IncidenciaAusencia[]>([]);
   const [loadingAcciones, setLoadingAcciones] = useState(false);
   const [modalSolicitudAdmin, setModalSolicitudAdmin] = useState<SolicitudCambio | null>(null);
+
+  const hasExternalSolicitudes = solicitudesCambioProp !== undefined;
+  const hasExternalAusenciasUS = solicitudesAusenciaUSProp !== undefined;
+  const solicitudes = hasExternalSolicitudes ? solicitudesCambioProp : solicitudesLocal;
+  const solicitudesUS = hasExternalAusenciasUS ? solicitudesAusenciaUSProp : solicitudesUSLocal;
 
   // Modales
   const [isRotacionModalOpen, setIsRotacionModalOpen] = useState(false);
@@ -119,11 +128,15 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       }
 
       if (!skipRealtime) {
-        const sols = await getSolicitudesCambio();
-        setSolicitudes(sols);
+        if (!hasExternalSolicitudes) {
+          const sols = await getSolicitudesCambio();
+          setSolicitudesLocal(sols);
+        }
 
-        const solsUS = await getSolicitudesAusenciaUS();
-        setSolicitudesUS(solsUS);
+        if (!hasExternalAusenciasUS) {
+          const solsUS = await getSolicitudesAusenciaUS();
+          setSolicitudesUSLocal(solsUS);
+        }
       }
 
       const incs = activo ? await getIncidenciasAusencia(activo.id) : await getIncidenciasAusencia();
@@ -138,19 +151,23 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   useEffect(() => {
     cargarDatosOperativos({ skipRealtimeCollections: true });
 
-    const unsubscribeSolicitudes = subscribeSolicitudesCambio((sols) => {
-      setSolicitudes(sols);
-    });
+    const unsubscribeSolicitudes = hasExternalSolicitudes
+      ? () => {}
+      : subscribeSolicitudesCambio((sols) => {
+          setSolicitudesLocal(sols);
+        });
 
-    const unsubscribeAusenciasUS = subscribeAusenciasUS((aus) => {
-      setSolicitudesUS(aus);
-    });
+    const unsubscribeAusenciasUS = hasExternalAusenciasUS
+      ? () => {}
+      : subscribeAusenciasUS((aus) => {
+          setSolicitudesUSLocal(aus);
+        });
 
     return () => {
       unsubscribeSolicitudes();
       unsubscribeAusenciasUS();
     };
-  }, []);
+  }, [hasExternalSolicitudes, hasExternalAusenciasUS]);
 
   // Si se abre desde una notificación con referencia específica
   useEffect(() => {

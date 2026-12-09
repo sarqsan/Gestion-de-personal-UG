@@ -41,7 +41,7 @@ const STORAGE_KEY = 'patrullas_cache_v1';
 const AUDIT_STORAGE_KEY = 'patrullas_audit_cache_v1';
 const PATRULLAS_TS_CACHE_KEY = 'patrullas_ts';
 
-const PATRULLAS_CACHE_TTL_MS = 10 * 60 * 1000;
+const PATRULLAS_CACHE_TTL_MS = 4 * 60 * 60 * 1000;
 
 // Caché en memoria L1
 let memoryPatrullasCache: Patrulla[] = [];
