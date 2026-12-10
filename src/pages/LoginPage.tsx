@@ -20,12 +20,14 @@ interface LoginPageProps {
 
 export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
   const {
+    firebaseUser,
     currentCuenta,
     currentPersona,
     authError,
     clearAuthError,
     loginWithCredentials,
     refreshUserData,
+    resetSessionAndReload,
     logout,
   } = useAuth();
 
@@ -288,9 +290,35 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
             <div className="space-y-4">
               <form onSubmit={handleLogin} className="space-y-4">
                 {visibleError && (
-                  <div className="p-3 bg-rose-500/20 border border-rose-500/40 rounded-xl text-rose-300 text-xs flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{visibleError}</span>
+                  <div className="p-3 bg-rose-500/20 border border-rose-500/40 rounded-xl text-rose-300 text-xs space-y-2.5">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{visibleError}</span>
+                    </div>
+                    {firebaseUser && !currentCuenta && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            void refreshUserData();
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] cursor-pointer"
+                        >
+                          Reintentar acceso
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            void resetSessionAndReload();
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-[11px] border border-slate-700 cursor-pointer"
+                        >
+                          Reiniciar sesión limpia
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 

@@ -385,6 +385,7 @@ export const confirmarRecepcionAvisoImaginaria = async (params: {
   // 1. Notificar al titular indispuesto
   await crearNotificacion({
     tipo: 'COBERTURA_ACEPTADA',
+    tipoServicio: 'GUARDIA',
     titulo: 'Imaginaria Confirmó Recepción del Aviso',
     mensaje: `${imagApellido} (${imagRol}) ha confirmado la recepción del aviso y activado la cobertura para tu guardia del ${inc.fechaServicio}.`,
     destinatarioPersonaId: inc.titularPersonaId,
@@ -395,6 +396,7 @@ export const confirmarRecepcionAvisoImaginaria = async (params: {
   // 2. Notificar a los administradores
   await crearNotificacion({
     tipo: 'COBERTURA_ACEPTADA',
+    tipoServicio: 'GUARDIA',
     titulo: 'Recepción de Aviso de Cobertura Confirmada',
     mensaje: `La imaginaria de ${imagRol} (${imagApellido}) ha confirmado la recepción del aviso y activado la cobertura para el servicio del ${inc.fechaServicio}. El cuadrante ha sido actualizado automáticamente.`,
     esParaAdmin: true,

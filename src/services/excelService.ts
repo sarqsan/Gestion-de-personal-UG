@@ -1,16 +1,14 @@
-import * as XLSX from 'xlsx';
-import { ExcelValidationResult,
+import ExcelJS from 'exceljs';
+import {
+  ExcelValidationResult,
   ExcelRowParsed,
   ImportSimulationSummary,
   ImportSimulationRow,
   Persona,
   Empleo,
   Grupo,
-  GRUPOS_VALIDOS,
 } from '../types';
 import {
-  MIN_PERSONAL_GRUPO,
-  MAX_PERSONAL_GRUPO,
   normalizeEmpleo,
   normalizeGrupo,
   findMatchingPersona,
@@ -30,59 +28,125 @@ import { regenerarCuadranteLimpioUG } from './cuadranteService';
 
 const UNIDADES_DISTRIBUIDAS: Grupo[] = ['U.G.', 'US_SEGURIDAD'];
 
+const extractExcelJsCellText = (val: unknown): string => {
+  if (val === undefined || val === null) return '';
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+    return String(val);
+  }
+  if (val instanceof Date) {
+    return val.toISOString().split('T')[0];
+  }
+  if (typeof val === 'object') {
+    const obj = val as Record<string, any>;
+    if (Array.isArray(obj.richText)) {
+      return obj.richText.map((part: any) => String(part?.text || '')).join('');
+    }
+    if (obj.text !== undefined && obj.text !== null) {
+      return String(obj.text);
+    }
+    if (obj.result !== undefined) {
+      return extractExcelJsCellText(obj.result);
+    }
+  }
+  return String(val);
+};
+
+const readXlsxFirstSheetAsAoA = async (
+  arrayBuffer: ArrayBuffer,
+  fileName?: string
+): Promise<{ rows: string[][]; error?: string }> => {
+  const bytes = new Uint8Array(arrayBuffer);
+  const isZipXlsx = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+  if (!isZipXlsx) {
+    const extMsg =
+      fileName && fileName.toLowerCase().endsWith('.xls')
+        ? 'El formato antiguo .xls no es compatible por motivos de protección. Guarda el archivo en Excel como «Libro de Excel (.xlsx)» e inténtalo de nuevo.'
+        : 'El archivo no tiene formato válido .xlsx (Libro de Excel).';
+    return { rows: [], error: extMsg };
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(arrayBuffer);
+  const worksheet = workbook.worksheets[0];
+  if (!worksheet) {
+    return { rows: [], error: 'El archivo Excel está vacío o no contiene hojas de cálculo.' };
+  }
+
+  const rows: string[][] = [];
+  const totalRows = worksheet.rowCount || 0;
+  for (let r = 1; r <= totalRows; r++) {
+    const row = worksheet.getRow(r);
+    const colCount = Math.max(row.cellCount || 0, Array.isArray(row.values) ? row.values.length - 1 : 0);
+    const cells: string[] = [];
+    for (let c = 1; c <= colCount; c++) {
+      cells.push(extractExcelJsCellText(row.getCell(c).value));
+    }
+    rows.push(cells);
+  }
+
+  return { rows };
+};
+
+const downloadExcelJsWorkbook = async (workbook: ExcelJS.Workbook, filename: string): Promise<void> => {
+  const buffer = await workbook.xlsx.writeBuffer();
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
 export const parseExcelFile = async (
   file: File,
   existingPersonas: Persona[]
 ): Promise<ExcelValidationResult> => {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
+  try {
+    const buffer = await file.arrayBuffer();
+    const { rows: rawJson, error } = await readXlsxFirstSheetAsAoA(buffer, file.name);
+    if (error) {
+      return {
+        isValid: false,
+        totalCount: 0,
+        rol1Count: 0,
+        rol2Count: 0,
+        gruposCount: {
+          'U.G.': 0,
+          'US_SEGURIDAD': 0,
+        },
+        validRows: [],
+        invalidRows: [],
+        generalErrors: [error],
+      };
+    }
 
-    reader.onload = (e) => {
-      try {
-        const data = new Uint8Array(e.target?.result as ArrayBuffer);
-        const workbook = XLSX.read(data, { type: 'array' });
-        const firstSheetName = workbook.SheetNames[0];
+    if (!rawJson || rawJson.length === 0) {
+      return {
+        isValid: false,
+        totalCount: 0,
+        rol1Count: 0,
+        rol2Count: 0,
+        gruposCount: {
+          'U.G.': 0,
+          'US_SEGURIDAD': 0,
+        },
+        validRows: [],
+        invalidRows: [],
+        generalErrors: [
+          'El archivo no contiene filas. Debe incluir los 22 apellidos (11 de ROL 1 y 11 de ROL 2).',
+        ],
+      };
+    }
 
-        if (!firstSheetName) {
-          return resolve({
-            isValid: false,
-            totalCount: 0,
-            rol1Count: 0,
-            rol2Count: 0,
-            gruposCount: {
-              'U.G.': 0,
-              'US_SEGURIDAD': 0,
-            },
-            validRows: [],
-            invalidRows: [],
-            generalErrors: ['El archivo Excel está vacío o no contiene hojas de cálculo.'],
-          });
-        }
-
-        const worksheet = workbook.Sheets[firstSheetName];
-        const rawJson: any[] = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
-
-        if (!rawJson || rawJson.length === 0) {
-          return resolve({
-            isValid: false,
-            totalCount: 0,
-            rol1Count: 0,
-            rol2Count: 0,
-            gruposCount: {
-              'U.G.': 0,
-              'US_SEGURIDAD': 0,
-            },
-            validRows: [],
-            invalidRows: [],
-            generalErrors: [
-              'El archivo no contiene filas. Debe incluir los 22 apellidos (11 de ROL 1 y 11 de ROL 2).',
-            ],
-          });
-        }
-
-        // 1. Detectar si la primera fila es cabecera o ya son datos directos
-        const firstRowCells = (rawJson[0] || []).map((c: any) => String(c || '').trim());
-        const firstRowLower = firstRowCells.map((c: string) => c.toLowerCase());
+    // 1. Detectar si la primera fila es cabecera o ya son datos directos
+    const firstRowCells = (rawJson[0] || []).map((c: any) => String(c || '').trim());
+    const firstRowLower = firstRowCells.map((c: string) => c.toLowerCase());
 
         const isStrictHeaderCell = (s: string) => {
           const clean = s.toLowerCase().trim();
@@ -333,54 +397,34 @@ export const parseExcelFile = async (
         // Calcular simulación comparando con personas existentes
         const simulation = calcularSimulacionImportacion(validRows, existingPersonas);
 
-        resolve({
-          isValid,
-          totalCount,
-          rol1Count,
-          rol2Count,
-          gruposCount,
-          validRows,
-          invalidRows,
-          generalErrors,
-          simulation,
-        });
-      } catch (err: any) {
-        resolve({
-          isValid: false,
-          totalCount: 0,
-          rol1Count: 0,
-          rol2Count: 0,
-          gruposCount: {
-            'U.G.': 0,
-            'US_SEGURIDAD': 0,
-          },
-          validRows: [],
-          invalidRows: [],
-          generalErrors: [
-            `Error al procesar el archivo Excel: ${err.message || 'Formato de archivo inválido.'}`,
-          ],
-        });
-      }
+    return {
+      isValid,
+      totalCount,
+      rol1Count,
+      rol2Count,
+      gruposCount,
+      validRows,
+      invalidRows,
+      generalErrors,
+      simulation,
     };
-
-    reader.onerror = () => {
-      resolve({
-        isValid: false,
-        totalCount: 0,
-        rol1Count: 0,
-        rol2Count: 0,
-        gruposCount: {
-          'U.G.': 0,
-          'US_SEGURIDAD': 0,
-        },
-        validRows: [],
-        invalidRows: [],
-        generalErrors: ['Error de lectura del archivo en el navegador.'],
-      });
+  } catch (err: any) {
+    return {
+      isValid: false,
+      totalCount: 0,
+      rol1Count: 0,
+      rol2Count: 0,
+      gruposCount: {
+        'U.G.': 0,
+        'US_SEGURIDAD': 0,
+      },
+      validRows: [],
+      invalidRows: [],
+      generalErrors: [
+        `Error al procesar el archivo Excel: ${err.message || 'Formato de archivo inválido.'}`,
+      ],
     };
-
-    reader.readAsArrayBuffer(file);
-  });
+  }
 };
 
 /**
@@ -658,7 +702,7 @@ export const ejecutarImportacionConfirmada = async (
 /**
  * Genera y descarga una plantilla Excel con solo apellidos (11 ROL 1 y 11 ROL 2)
  */
-export const descargarPlantillaExcelApellidos = () => {
+export const descargarPlantillaExcelApellidos = async () => {
   const apellidosRol1 = [
     'GARCÍA', 'LÓPEZ', 'MARTÍNEZ', 'SÁNCHEZ', 'FERNÁNDEZ',
     'ROMERO', 'TORRES', 'NAVARRO', 'DELGADO', 'CASTRO', 'ORTIZ'
@@ -669,23 +713,23 @@ export const descargarPlantillaExcelApellidos = () => {
     'MORALES', 'SUÁREZ', 'ORTEGA', 'MARÍN', 'SOTO', 'VEGA'
   ];
 
-  const data: any[] = [
+  const data: any[][] = [
     ['Apellidos'],
     ...apellidosRol1.map((ap) => [ap]),
     ...apellidosRol2.map((ap) => [ap]),
   ];
 
-  const ws = XLSX.utils.aoa_to_sheet(data);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Apellidos UG');
-  XLSX.writeFile(wb, 'plantilla_apellidos_ug_22.xlsx');
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Apellidos UG');
+  ws.addRows(data);
+  await downloadExcelJsWorkbook(wb, 'plantilla_apellidos_ug_22.xlsx');
 };
 
 /**
  * Genera y descarga una plantilla Excel con dos columnas: ROL y APELLIDO
  */
-export const descargarPlantillaExcelEjemplo = (rol1Count = 11, rol2Count = 11) => {
-  const data: any[] = [
+export const descargarPlantillaExcelEjemplo = async (rol1Count = 11, rol2Count = 11) => {
+  const data: any[][] = [
     ['ROL', 'APELLIDO'],
   ];
 
@@ -709,18 +753,18 @@ export const descargarPlantillaExcelEjemplo = (rol1Count = 11, rol2Count = 11) =
     data.push(['ROL 2', apellido]);
   }
 
-  const ws = XLSX.utils.aoa_to_sheet(data);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Plantilla Personal UG');
-  XLSX.writeFile(wb, 'plantilla_rol_apellido.xlsx');
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Plantilla Personal UG');
+  ws.addRows(data);
+  await downloadExcelJsWorkbook(wb, 'plantilla_rol_apellido.xlsx');
 };
 
 /**
  * Genera y descarga una plantilla Excel para la U.S. (Turnos de 12 Horas)
  * Únicamente dos columnas: ROL y APELLIDO (dotación variable ~16 personas).
  */
-export const descargarPlantillaExcelUS = (rol1Count = 8, rol2Count = 8) => {
-  const data: any[] = [
+export const descargarPlantillaExcelUS = async (rol1Count = 8, rol2Count = 8) => {
+  const data: any[][] = [
     ['ROL', 'APELLIDO'],
   ];
 
@@ -742,10 +786,10 @@ export const descargarPlantillaExcelUS = (rol1Count = 8, rol2Count = 8) => {
     data.push(['ROL 2', apellido]);
   }
 
-  const ws = XLSX.utils.aoa_to_sheet(data);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Plantilla U.S.');
-  XLSX.writeFile(wb, 'plantilla_us_12h.xlsx');
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Plantilla U.S.');
+  ws.addRows(data);
+  await downloadExcelJsWorkbook(wb, 'plantilla_us_12h.xlsx');
 };
 
 /**
@@ -758,50 +802,42 @@ export const parseExcelFileUS = async (
   file: File,
   existingPersonasUS: Persona[]
 ): Promise<ExcelValidationResult> => {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
+  try {
+    const buffer = await file.arrayBuffer();
+    const { rows: rawJson, error } = await readXlsxFirstSheetAsAoA(buffer, file.name);
 
-    reader.onload = (e) => {
-      try {
-        const data = new Uint8Array(e.target?.result as ArrayBuffer);
-        const workbook = XLSX.read(data, { type: 'array' });
-        const firstSheetName = workbook.SheetNames[0];
+    if (error) {
+      return {
+        isValid: false,
+        totalCount: 0,
+        rol1Count: 0,
+        rol2Count: 0,
+        gruposCount: { 'U.G.': 0, 'US_SEGURIDAD': 0 },
+        validRows: [],
+        invalidRows: [],
+        generalErrors: [error],
+      };
+    }
 
-        if (!firstSheetName) {
-          return resolve({
-            isValid: false,
-            totalCount: 0,
-            rol1Count: 0,
-            rol2Count: 0,
-            gruposCount: { 'U.G.': 0, 'US_SEGURIDAD': 0 },
-            validRows: [],
-            invalidRows: [],
-            generalErrors: ['El archivo Excel está vacío o no contiene hojas de cálculo.'],
-          });
-        }
+    if (!rawJson || rawJson.length === 0) {
+      return {
+        isValid: false,
+        totalCount: 0,
+        rol1Count: 0,
+        rol2Count: 0,
+        gruposCount: { 'U.G.': 0, 'US_SEGURIDAD': 0 },
+        validRows: [],
+        invalidRows: [],
+        generalErrors: ['La hoja de cálculo está vacía.'],
+      };
+    }
 
-        const worksheet = workbook.Sheets[firstSheetName];
-        const rawJson: any[] = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+    const validRows: ExcelRowParsed[] = [];
+    const invalidRows: ExcelRowParsed[] = [];
+    const generalErrors: string[] = [];
 
-        if (!rawJson || rawJson.length === 0) {
-          return resolve({
-            isValid: false,
-            totalCount: 0,
-            rol1Count: 0,
-            rol2Count: 0,
-            gruposCount: { 'U.G.': 0, 'US_SEGURIDAD': 0 },
-            validRows: [],
-            invalidRows: [],
-            generalErrors: ['La hoja de cálculo está vacía.'],
-          });
-        }
-
-        const validRows: ExcelRowParsed[] = [];
-        const invalidRows: ExcelRowParsed[] = [];
-        const generalErrors: string[] = [];
-
-        // Detectar si la primera fila es encabezado
-        const firstRow = rawJson[0] || [];
+    // Detectar si la primera fila es encabezado
+    const firstRow = rawJson[0] || [];
         let startIndex = 0;
         let rolColIdx = -1;
         let apellidoColIdx = -1;
@@ -934,49 +970,32 @@ export const parseExcelFileUS = async (
 
         const simulation = calcularSimulacionImportacion(validRows, existingPersonasUS.filter(p => p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD'));
 
-        resolve({
-          isValid: invalidRows.length === 0 && generalErrors.length === 0,
-          totalCount,
-          rol1Count,
-          rol2Count,
-          gruposCount: {
-            'U.G.': 0,
-            'US_SEGURIDAD': totalCount,
-          },
-          validRows,
-          invalidRows,
-          generalErrors,
-          simulation,
-        });
-      } catch (err: any) {
-        resolve({
-          isValid: false,
-          totalCount: 0,
-          rol1Count: 0,
-          rol2Count: 0,
-          gruposCount: { 'U.G.': 0, 'US_SEGURIDAD': 0 },
-          validRows: [],
-          invalidRows: [],
-          generalErrors: [`Error al procesar el archivo Excel: ${err.message || 'Formato no soportado'}`],
-        });
-      }
+    return {
+      isValid: invalidRows.length === 0 && generalErrors.length === 0,
+      totalCount,
+      rol1Count,
+      rol2Count,
+      gruposCount: {
+        'U.G.': 0,
+        'US_SEGURIDAD': totalCount,
+      },
+      validRows,
+      invalidRows,
+      generalErrors,
+      simulation,
     };
-
-    reader.onerror = () => {
-      resolve({
-        isValid: false,
-        totalCount: 0,
-        rol1Count: 0,
-        rol2Count: 0,
-        gruposCount: { 'U.G.': 0, 'US_SEGURIDAD': 0 },
-        validRows: [],
-        invalidRows: [],
-        generalErrors: ['Error de lectura del archivo local.'],
-      });
+  } catch (err: any) {
+    return {
+      isValid: false,
+      totalCount: 0,
+      rol1Count: 0,
+      rol2Count: 0,
+      gruposCount: { 'U.G.': 0, 'US_SEGURIDAD': 0 },
+      validRows: [],
+      invalidRows: [],
+      generalErrors: [`Error al procesar el archivo Excel: ${err.message || 'Formato no soportado'}`],
     };
-
-    reader.readAsArrayBuffer(file);
-  });
+  }
 };
 
 /**

@@ -8,7 +8,6 @@ import { db, auth } from '../firebase/config';
 import { Persona, Cuenta, AuditLog, Grupo } from '../types';
 import { registrarAuditLog } from './auditService';
 import { sanitizeCuentaForFirestore } from './cuentasService';
-import { hashPassword } from '../utils/cryptoHelper';
 
 export const ADMIN_1_DATA: Cuenta = {
   id: 'admin-1-uid',
@@ -19,8 +18,6 @@ export const ADMIN_1_DATA: Cuenta = {
   nombre: 'Administrador 1',
   rol: 'ADMIN',
   activo: true,
-  passwordHash: '4d6db663dffc2ed1e1ee82f2b2cf0e104c7a2056b92a7adabb439bace1d8e0c5',
-  passwordSalt: 'sal_admin_1_ug_2026',
   requiereCambioCredenciales: false,
   fechaCreacion: '2026-01-01T09:00:00.000Z',
   ultimoAcceso: '2026-01-01T09:00:00.000Z',
@@ -35,8 +32,6 @@ export const ADMIN_2_DATA: Cuenta = {
   nombre: 'Administrador 2',
   rol: 'ADMIN',
   activo: true,
-  passwordHash: 'e454b0dabc0a4116f10d04944b07073c9bf350b5e75e50d45eee9b84712f5e76',
-  passwordSalt: 'sal_admin_2_ug_2026',
   requiereCambioCredenciales: false,
   fechaCreacion: '2026-01-01T09:00:00.000Z',
   ultimoAcceso: '2026-01-01T09:00:00.000Z',
@@ -215,11 +210,7 @@ export const seedDatabaseInitial = async (
 
     for (const c of cuentas) {
       const ref = doc(db, 'cuentas', c.uid);
-      let docPayload = sanitizeCuentaForFirestore(c);
-      if (c.rol === 'USUARIO' && c.username && !c.passwordHash) {
-        const { hash, salt } = await hashPassword(c.username);
-        docPayload = { ...docPayload, passwordHash: hash, passwordSalt: salt };
-      }
+      const docPayload = sanitizeCuentaForFirestore(c);
       batch.set(ref, docPayload);
     }
 

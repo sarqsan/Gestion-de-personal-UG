@@ -2547,9 +2547,12 @@ export const crearSolicitudCambio = async (params: {
     ? `Patrulla #${String(patrullaObj.numeroSecuencial).padStart(3, '0')} (${patrullaObj.tipoJornada} • ${patrullaObj.hora})`
     : '';
 
+  const unidadSol = getUnidadSolicitud(nuevaSolicitud);
+
   // 1. Notificar al compañero destinatario
   await crearNotificacion({
     tipo: 'NUEVA_SOLICITUD_CAMBIO',
+    tipoServicio: unidadSol,
     titulo: esPatrulla
       ? 'Nueva Solicitud de Cambio de Patrulla'
       : `Nueva Solicitud de Cambio de ${tipoCambio === 'IMAGINARIA' ? 'Imaginaria' : 'Servicio'}`,
@@ -2567,6 +2570,7 @@ export const crearSolicitudCambio = async (params: {
   // 2. Notificación de confirmación para el solicitante
   await crearNotificacion({
     tipo: 'NUEVA_SOLICITUD_CAMBIO',
+    tipoServicio: unidadSol,
     titulo: esPatrulla ? 'Solicitud de Cambio de Patrulla Enviada' : 'Solicitud de Cambio Enviada',
     mensaje: esPatrulla
       ? `Has propuesto a ${destinatario.nombre} asumir la ${patLabel} del día ${nuevaSolicitud.fechaServicio}. Queda pendiente de su aceptación.`
@@ -2674,10 +2678,10 @@ export const getSolicitudesCambio = async (
         const queriesToRun: Promise<any>[] = [];
         if (personaId) {
           queriesToRun.push(
-            getDocs(query(colRef, where('solicitantePersonaId', '==', personaId), limit(35)))
+            getDocs(query(colRef, where('solicitantePersonaId', '==', personaId), limit(20)))
           );
           queriesToRun.push(
-            getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(35)))
+            getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(20)))
           );
         } else if (tipoServicio) {
           queriesToRun.push(
@@ -2854,8 +2858,8 @@ export const subscribeSolicitudesCambio = (
     };
 
     if (personaId) {
-      attach(query(colRef, where('solicitantePersonaId', '==', personaId), limit(35)));
-      attach(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(35)));
+      attach(query(colRef, where('solicitantePersonaId', '==', personaId), limit(20)));
+      attach(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(20)));
     } else if (tipoServicio) {
       attach(query(colRef, where('tipoServicio', '==', tipoServicio), limit(80)));
     } else {
@@ -2947,9 +2951,12 @@ export const responderSolicitudCompanero = async (params: {
       console.warn('Actualización de solicitud en Firestore diferida:', err.message || err);
     }
 
+    const unidadResp = getUnidadSolicitud(sol);
+
     // 1. Notificar al solicitante
     await crearNotificacion({
       tipo: 'SOLICITUD_ACEPTADA_COMPANERO',
+      tipoServicio: unidadResp,
       titulo: 'Solicitud Aceptada por Compañero',
       mensaje: `${personaInfo.nombre} ha aceptado tu solicitud de cambio del ${sol.fechaServicio}. Ha pasado a autorización del administrador.`,
       destinatarioPersonaId: sol.solicitantePersonaId,
@@ -2960,6 +2967,7 @@ export const responderSolicitudCompanero = async (params: {
     // 2. Confirmación al destinatario
     await crearNotificacion({
       tipo: 'SOLICITUD_ACEPTADA_COMPANERO',
+      tipoServicio: unidadResp,
       titulo: 'Has Aceptado el Cambio de Servicio',
       mensaje: `Has aceptado el cambio propuesto por ${sol.solicitanteNombre} para el ${sol.fechaServicio}. El trámite ha sido remitido a Administración para autorización.`,
       destinatarioPersonaId: sol.destinatarioPersonaId,
@@ -2970,6 +2978,7 @@ export const responderSolicitudCompanero = async (params: {
     // 3. Notificar a administradores
     await crearNotificacion({
       tipo: 'SOLICITUD_PENDIENTE_ADMIN',
+      tipoServicio: unidadResp,
       titulo: 'Nueva Solicitud de Cambio Acordada (Pendiente de Autorización)',
       mensaje: `Cambio acordado entre ${sol.solicitanteNombre} y ${sol.destinatarioNombre} (${sol.fechaServicio}). Pendiente de autorización y firma.`,
       esParaAdmin: true,
@@ -3065,6 +3074,7 @@ export const responderSolicitudCompanero = async (params: {
     // Notificar al solicitante original de la contraoferta
     await crearNotificacion({
       tipo: 'NUEVA_SOLICITUD_CAMBIO',
+      tipoServicio: getUnidadSolicitud(sol),
       titulo: 'Contraoferta de Cambio de Servicio',
       mensaje: `${personaInfo.nombre} te ha enviado una contraoferta para el cambio: propone que cubras su guardia del ${contraofertaFecha}.`,
       destinatarioPersonaId: sol.solicitantePersonaId,
@@ -3101,6 +3111,7 @@ export const responderSolicitudCompanero = async (params: {
     // Notificar rechazo al solicitante
     await crearNotificacion({
       tipo: 'SOLICITUD_RECHAZADA_COMPANERO',
+      tipoServicio: getUnidadSolicitud(sol),
       titulo: 'Solicitud de Cambio Rechazada',
       mensaje: `${personaInfo.nombre} ha rechazado tu propuesta de cambio para el ${sol.fechaServicio}. Motivo: ${sol.motivoRechazoCompanero}`,
       destinatarioPersonaId: sol.solicitantePersonaId,
@@ -3181,6 +3192,7 @@ export const aceptarContraofertaSolicitante = async (params: {
   // Notificar a administradores
   await crearNotificacion({
     tipo: 'SOLICITUD_PENDIENTE_ADMIN',
+    tipoServicio: getUnidadSolicitud(sol),
     titulo: 'Cambio Acordado por Contraoferta (Pendiente Admin)',
     mensaje: `Contraoferta acordada entre ${sol.solicitanteNombre} y ${sol.destinatarioNombre} (${sol.fechaServicio} ↔ ${sol.servicioDevolucionFecha}). Pendiente de autorización y firma.`,
     esParaAdmin: true,

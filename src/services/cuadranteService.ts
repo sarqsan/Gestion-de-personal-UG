@@ -241,35 +241,32 @@ export const getCuadrantes = async (options?: {
       const todosCuadrantes: CuadranteMaestro[] = [];
 
       if (options?.tipoServicio) {
-        // Consultas acotadas por unidad para cumplir `allow list` en Firestore Rules para usuarios reales
-        const [snapTipo, snapGrupoId] = await Promise.allSettled([
-          getDocs(query(colRef, where('tipoServicio', '==', options.tipoServicio), limit(50))),
-          getDocs(query(colRef, where('grupoId', '==', options.tipoServicio), limit(50))),
-        ]);
+        // Consulta única por tipoServicio (solo recurre a grupoId si está vacío por retrocompatibilidad)
+        const snapTipo = await getDocs(
+          query(colRef, where('tipoServicio', '==', options.tipoServicio), limit(30))
+        );
 
         const byId = new Map<string, CuadranteMaestro>();
-        let anySuccess = false;
-        let lastError: any = null;
+        snapTipo.forEach((docSnap) => {
+          const item = docSnap.data() as CuadranteMaestro;
+          const norm = normalizeCuadrante({ ...item, id: item.id || docSnap.id });
+          if (norm?.id) byId.set(norm.id, norm);
+        });
 
-        for (const res of [snapTipo, snapGrupoId]) {
-          if (res.status === 'fulfilled') {
-            anySuccess = true;
-            res.value.forEach((docSnap) => {
-              const item = docSnap.data() as CuadranteMaestro;
-              const norm = normalizeCuadrante({ ...item, id: item.id || docSnap.id });
-              if (norm?.id) byId.set(norm.id, norm);
-            });
-          } else {
-            lastError = res.reason;
-          }
+        if (byId.size === 0) {
+          const snapGrupoId = await getDocs(
+            query(colRef, where('grupoId', '==', options.tipoServicio), limit(30))
+          );
+          snapGrupoId.forEach((docSnap) => {
+            const item = docSnap.data() as CuadranteMaestro;
+            const norm = normalizeCuadrante({ ...item, id: item.id || docSnap.id });
+            if (norm?.id) byId.set(norm.id, norm);
+          });
         }
 
-        if (!anySuccess && lastError) {
-          throw lastError;
-        }
         todosCuadrantes.push(...byId.values());
       } else {
-        const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(50));
+        const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(30));
         const snapshot = await getDocs(q);
         snapshot.forEach((docSnap) => {
           const item = docSnap.data() as CuadranteMaestro;

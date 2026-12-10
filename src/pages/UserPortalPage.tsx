@@ -282,13 +282,13 @@ export const UserPortalPage: React.FC = () => {
           setSolicitudesAusenciaUS(ausUS);
         }
 
-        const notifs = await getNotificaciones(currentPersona?.id, currentCuenta?.uid, forceRefresh);
+        const notifs = await getNotificaciones(currentPersona?.id, currentCuenta?.uid, false, forceRefresh);
         setNotificaciones(notifs);
       }
 
       if (userTipoServicio !== 'US') {
         try {
-          const todasPats = await getPatrullas({ forceRefresh });
+          const todasPats = await getPatrullas({ forceRefresh, maxDocs: 80 });
           setTodasLasPatrullas(todasPats);
           if (currentPersona?.id) {
             setMisPatrullas(

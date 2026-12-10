@@ -457,12 +457,30 @@ service cloud.firestore {
           isSignedIn() && exists(p) && cuentaIsActive(cta) && (
             cuentaIsAdmin(cta) || (
               (!('esParaTodos' in reqData) || reqData.esParaTodos != true) &&
-              (!('tipoServicio' in reqData) ||
-                (cuentaUnit(cta) == 'US' ? isDataUS(reqData) : (isDataUG(reqData) || !isDataUS(reqData))))
+              'tipoServicio' in reqData &&
+              (cuentaUnit(cta) == 'US' ? isDataUS(reqData) : isDataUG(reqData)) &&
+              'tipo' in reqData &&
+              (
+                reqData.tipo in [
+                  'NUEVA_SOLICITUD_CAMBIO',
+                  'SOLICITUD_ACEPTADA_COMPANERO',
+                  'SOLICITUD_RECHAZADA_COMPANERO',
+                  'SOLICITUD_PENDIENTE_ADMIN',
+                  'SOLICITUD_COBERTURA',
+                  'NUEVA_INCIDENCIA_AUSENCIA',
+                  'COBERTURA_ACEPTADA'
+                ] || (
+                  reqData.tipo == 'AVISO_IMPORTANTE' &&
+                  'esParaAdmin' in reqData &&
+                  reqData.esParaAdmin == true
+                )
+              )
             )
           )
         )
       ) &&
+      (!('titulo' in reqData) || (reqData.titulo is string && reqData.titulo.size() <= 250)) &&
+      (!('mensaje' in reqData) || (reqData.mensaje is string && reqData.mensaje.size() <= 2000)) &&
       (!('tipo' in reqData) || !(reqData.tipo in ['MENSAJE_ADMINISTRATIVO', 'MENSAJE_CHAT'])) &&
       (!('linkTab' in reqData) || reqData.linkTab != 'chat');
     }
@@ -568,7 +586,17 @@ service cloud.firestore {
     }
 
     match /cuenta_auth_locks/{cuentaUid} {
-      allow get: if isSignedIn();
+      allow get: if isAdmin() || (
+        isSignedIn() && (
+          (resource != null && 'firebaseUid' in resource.data && resource.data.firebaseUid == request.auth.uid) ||
+          (
+            exists(/databases/$(database)/documents/cuentas/$(cuentaUid)) &&
+            get(/databases/$(database)/documents/cuentas/$(cuentaUid)).data.rol == 'USUARIO' &&
+            get(/databases/$(database)/documents/cuentas/$(cuentaUid)).data.activo == true &&
+            get(/databases/$(database)/documents/cuentas/$(cuentaUid)).data.email == request.auth.token.email
+          )
+        )
+      );
       allow list: if isAdmin();
       allow create: if isBootstrapOwnerEmail() || (
         isAdmin() &&

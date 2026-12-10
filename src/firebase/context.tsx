@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   signInWithPopup,
   GoogleAuthProvider,
@@ -11,7 +11,7 @@ import { auth, db, testConnection } from './config';
 import { Cuenta, Persona, RolUsuario } from '../types';
 import {
   OWNER_ADMIN_EMAIL,
-  getCuentaByUid,
+  fetchCuentaByUidStrict,
   actualizarUltimoAcceso,
   autenticarUsuarioPorCredenciales,
   clearCuentasCache,
@@ -56,6 +56,7 @@ interface AuthContextType {
   logout: () => Promise<void>;
   refreshUserData: () => Promise<void>;
   refreshPersonas: () => Promise<void>;
+  resetSessionAndReload: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -111,15 +112,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const manualAuthInProgressRef = useRef(false);
+  const resolvedAuthCycleRef = useRef(false);
 
-  const loadUserData = async (user: FirebaseUser): Promise<LoadUserResult> => {
+  const loadUserData = async (
+    user: FirebaseUser,
+    options?: { forceRefresh?: boolean }
+  ): Promise<LoadUserResult> => {
     try {
-      let cuenta = await getCuentaByUid(user.uid);
+      const lookup = await fetchCuentaByUidStrict(user.uid, options);
+      let cuenta = lookup.cuenta;
       const userEmail = (user.email || '').trim().toLowerCase();
       const isBootstrapOwner =
         !user.isAnonymous &&
         userEmail === OWNER_ADMIN_EMAIL &&
         user.emailVerified === true;
+
+      if (lookup.transientError && !isBootstrapOwner) {
+        setAuthError(
+          'No se pudo conectar con el servidor para validar tu perfil. Pulsa «Reintentar acceso» o «Reiniciar sesión limpia».'
+        );
+        return { status: 'error', cuenta: null };
+      }
 
       if (!cuenta && isBootstrapOwner) {
         const now = new Date().toISOString();
@@ -150,6 +164,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { status: 'unauthorized', cuenta: null };
       }
 
+      setAuthError(null);
       setCurrentCuenta(cuenta);
       actualizarUltimoAcceso(cuenta.uid).catch(() => {});
 
@@ -193,6 +208,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { status: 'quota_exceeded', cuenta: null };
       }
       console.warn('Error cargando datos de usuario:', error);
+      setAuthError(
+        'No se pudo cargar tu sesión por un problema temporal de red o caché. Pulsa «Reintentar acceso» o «Reiniciar sesión limpia».'
+      );
       return { status: 'error', cuenta: null };
     }
   };
@@ -203,28 +221,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     testConnection().catch(() => {});
 
     const safetyTimeout = setTimeout(() => {
-      if (isMounted) {
+      if (isMounted && !resolvedAuthCycleRef.current) {
+        if (auth.currentUser) {
+          setAuthError(
+            'La conexión está tardando más de lo habitual. Pulsa «Reintentar acceso» o «Reiniciar sesión limpia».'
+          );
+        }
         setLoading(false);
       }
-    }, 10000);
+    }, 12000);
 
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       try {
         if (user) {
           setFirebaseUser(user);
+          // Evitar carrera entre signIn/createUser + claimAuthLinkAtomically y onAuthStateChanged
+          if (manualAuthInProgressRef.current) {
+            resolvedAuthCycleRef.current = true;
+            return;
+          }
           const result = await loadUserData(user);
+          resolvedAuthCycleRef.current = true;
           if (result.status === 'unauthorized') {
             const isBootstrapOwner =
               !user.isAnonymous &&
               (user.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL &&
               user.emailVerified === true;
-            if (!isBootstrapOwner && !user.email?.endsWith('@portal.es')) {
-              setAuthError('Esta cuenta no está autorizada para acceder al portal.');
-              await fbSignOut(auth);
+            if (!isBootstrapOwner) {
+              setAuthError(
+                user.email?.endsWith('@portal.es')
+                  ? 'No se encontró un perfil activo vinculado a esta sesión (o fue restablecido). Inicia sesión de nuevo con tu usuario+rol y contraseña.'
+                  : 'Esta cuenta no está autorizada para acceder al portal.'
+              );
+              purgeCachedLocalStorage();
+              clearCuentasCache();
+              await fbSignOut(auth).catch(() => {});
               setFirebaseUser(null);
             }
           }
         } else {
+          resolvedAuthCycleRef.current = true;
           setFirebaseUser(null);
           setCurrentCuenta(null);
           setCurrentPersona(null);
@@ -234,6 +270,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (err) {
         console.warn('Error en auth state listener:', err);
       } finally {
+        clearTimeout(safetyTimeout);
         if (isMounted) {
           setLoading(false);
         }
@@ -248,6 +285,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const loginWithGoogle = async () => {
+    manualAuthInProgressRef.current = true;
     try {
       setLoading(true);
       setAuthError(null);
@@ -288,11 +326,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthError(msg);
       return { success: false, message: msg };
     } finally {
+      manualAuthInProgressRef.current = false;
       setLoading(false);
     }
   };
 
   const loginWithCredentials = async (identificador: string, pass: string) => {
+    manualAuthInProgressRef.current = true;
     try {
       setAuthError(null);
       const res = await autenticarUsuarioPorCredenciales(identificador, pass);
@@ -301,11 +341,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (auth.currentUser) {
         setFirebaseUser(auth.currentUser);
-        await loadUserData(auth.currentUser);
+        const loadRes = await loadUserData(auth.currentUser);
+        if (loadRes.status === 'error' || loadRes.status === 'unauthorized') {
+          return {
+            success: false,
+            message:
+              'Acceso verificado pero no se pudo descargar tu perfil. Pulsa «Reintentar acceso» o «Reiniciar sesión limpia».',
+          };
+        }
       }
       return { success: true, cuenta: res.cuenta };
     } catch (err: any) {
       return { success: false, message: err?.message || 'Error al iniciar sesión.' };
+    } finally {
+      manualAuthInProgressRef.current = false;
     }
   };
 
@@ -363,8 +412,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const refreshUserData = async () => {
     if (auth.currentUser) {
-      await loadUserData(auth.currentUser);
+      setLoading(true);
+      try {
+        await loadUserData(auth.currentUser, { forceRefresh: true });
+      } finally {
+        setLoading(false);
+      }
     }
+  };
+
+  const resetSessionAndReload = async () => {
+    await logout();
   };
 
   const refreshPersonas = async () => {
@@ -418,6 +476,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         logout,
         refreshUserData,
         refreshPersonas,
+        resetSessionAndReload,
       }}
     >
       {children}

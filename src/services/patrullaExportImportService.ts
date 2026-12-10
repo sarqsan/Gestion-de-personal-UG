@@ -236,7 +236,7 @@ export const exportarPatrullasAJSON = async (params: {
 }> => {
   verificarPermisoAdminPatrullas(params.cuenta, params.adminInfo);
 
-  const patrullas = await getPatrullas({ forceRefresh: true });
+  const patrullas = await getPatrullas({ forceRefresh: true, maxDocs: 400 });
   let ultimoSecuencial = getUltimoSecuencialCache();
   try {
     const siguiente = await obtenerSiguienteNumeroSecuencial();
@@ -681,7 +681,7 @@ export const importarPatrullasDesdeJSON = async (params: {
   verificarPermisoAdminPatrullas(params.cuenta, params.adminInfo);
 
   // Obtener estado actual de patrullas
-  const existentes = await getPatrullas({ forceRefresh: true }).catch(() =>
+  const existentes = await getPatrullas({ forceRefresh: true, maxDocs: 400 }).catch(() =>
     getPatrullasCacheSnapshot()
   );
 

@@ -26,7 +26,7 @@ const HISTORIAL_COLLECTION = 'envios_email_cambios';
 const STORAGE_CONFIG_KEY = 'aviso_programado_cuadrantes_cfg_v1';
 const STORAGE_HISTORIAL_KEY = 'aviso_programado_cuadrantes_hist_v1';
 const STORAGE_SLOTS_KEY = 'aviso_programado_slots_completados_v1';
-const CONFIG_CACHE_TTL_MS = 2 * 60 * 1000;
+const CONFIG_CACHE_TTL_MS = 30 * 60 * 1000;
 
 let cachedConfig: EmailProgramacionConfig = { ...CONFIG_PROGRAMACION_DEFAULT };
 let cachedHistorial: RegistroEjecucionProgramada[] = [];

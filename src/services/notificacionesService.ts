@@ -215,12 +215,12 @@ export const getNotificaciones = async (
             const queriesToRun: Promise<any>[] = [];
             if (personaId) {
               queriesToRun.push(
-                getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(25)))
+                getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(15)))
               );
             }
             if (uid) {
               queriesToRun.push(
-                getDocs(query(colRef, where('destinatarioUid', '==', uid), limit(25)))
+                getDocs(query(colRef, where('destinatarioUid', '==', uid), limit(15)))
               );
             }
             if (queriesToRun.length > 0) {
@@ -462,10 +462,10 @@ export const subscribeNotificaciones = (
       attach(query(colRef, orderBy('fechaCreacion', 'desc'), limit(50)));
     } else {
       if (personaId) {
-        attach(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(25)));
+        attach(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(15)));
       }
       if (uid) {
-        attach(query(colRef, where('destinatarioUid', '==', uid), limit(25)));
+        attach(query(colRef, where('destinatarioUid', '==', uid), limit(15)));
       }
     }
 

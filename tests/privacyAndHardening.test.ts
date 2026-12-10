@@ -110,9 +110,20 @@ async function runTests() {
 
   const rulesContent = fs.readFileSync(path.join(rootDir, 'firestore.rules'), 'utf8');
   assert(!rulesContent.includes('allow read, write: if true'), 'firestore.rules no contiene allow read, write: if true');
+  assert(!rulesContent.includes('allow get: if isSignedIn();'), 'cuenta_auth_locks restringe allow get (no isSignedIn abierto)');
+  assert(
+    rulesContent.includes("reqData.tipo in [\n                  'NUEVA_SOLICITUD_CAMBIO'"),
+    'canCreateNotificacion restringe tipos permitidos para usuarios no administradores'
+  );
   assert(rulesContent.includes('match /partes_medicos/{docId=**} {\n      allow read, write: if false;'), 'firestore.rules bloquea partes_medicos');
   assert(rulesContent.includes('match /mensajes_chat/{docId=**} {\n      allow read, write: if false;'), 'firestore.rules bloquea mensajes_chat');
   assert(rulesContent.includes('match /matriculas_autorizadas/{docId=**} {\n      allow read, write: if false;'), 'firestore.rules bloquea matriculas_autorizadas');
+
+  const pkgContent = fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8');
+  assert(!pkgContent.includes('"xlsx"'), 'Paquete vulnerable xlsx eliminado de package.json');
+
+  const seedContent = fs.readFileSync(path.join(rootDir, 'src/services/seedService.ts'), 'utf8');
+  assert(!seedContent.includes('passwordHash:'), 'seedService.ts no incluye hashes estáticos heredados');
 
   console.log('\n============================================================');
   console.log(`📊 RESUMEN: ${passedTests} superados de ${totalTests} tests (${failedTests} fallos)`);

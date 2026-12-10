@@ -5,6 +5,7 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  memoryLocalCache,
   connectFirestoreEmulator,
   setLogLevel,
   type Firestore,
@@ -447,27 +448,51 @@ export const IS_PRODUCTION_ENVIRONMENT = FIREBASE_RUNTIME_ENV.isProduction;
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 
+const isMobileBrowser = (): boolean => {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(
+    navigator.userAgent || ''
+  );
+};
+
 // Use custom firestore databaseId if specified in the config, falling back to PRODUCTION_DATABASE_ID
 const dbId = (firebaseConfigJson as any).firestoreDatabaseId || PRODUCTION_DATABASE_ID;
 const createFirestoreDb = (): Firestore => {
   const effectiveDbId = dbId && dbId !== '(default)' ? dbId : undefined;
   if (
     FIREBASE_RUNTIME_ENV.envType !== 'NODE_TSX_TEST' &&
-    typeof window !== 'undefined' &&
-    typeof indexedDB !== 'undefined'
+    typeof window !== 'undefined'
   ) {
+    // En navegadores móviles (iOS Safari / Android Chrome / WebViews), persistentMultipleTabManager
+    // puede bloquear IndexedDB con Web Locks cuando otra pestaña queda suspendida en segundo plano.
+    // La app ya mantiene su caché L2 en localStorage (4h), por lo que memoryLocalCache evita los
+    // bloqueos de acceso móvil sin disparar lecturas repetidas en recargas.
+    const preferMemoryOnly = isMobileBrowser() || typeof indexedDB === 'undefined';
+    if (!preferMemoryOnly) {
+      try {
+        return initializeFirestore(
+          app,
+          {
+            localCache: persistentLocalCache({
+              tabManager: persistentMultipleTabManager(),
+            }),
+          },
+          effectiveDbId
+        );
+      } catch {
+        // Fallback a memoryLocalCache si IndexedDB o Web Locks fallan
+      }
+    }
     try {
       return initializeFirestore(
         app,
         {
-          localCache: persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          }),
+          localCache: memoryLocalCache(),
         },
         effectiveDbId
       );
     } catch {
-      // Fallback si la instancia ya estaba inicializada o IndexedDB no está disponible
+      // Fallback si la instancia ya estaba inicializada
     }
   }
   return effectiveDbId ? getFirestore(app, effectiveDbId) : getFirestore(app);

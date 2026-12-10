@@ -535,12 +535,15 @@ export const getPatrullas = async (filtro?: {
   personaId?: string;
   estado?: EstadoPatrulla;
   forceRefresh?: boolean;
+  maxDocs?: number;
 }): Promise<Patrulla[]> => {
   if (memoryPatrullasCache.length === 0) {
     loadLocalStorage();
   }
   const persistedTs = readScopedTimestamp(PATRULLAS_TS_CACHE_KEY);
   const effectiveTs = Math.max(lastPatrullasFetchTs, persistedTs);
+  const effectiveLimit =
+    filtro?.maxDocs && filtro.maxDocs > 0 ? Math.min(filtro.maxDocs, 400) : 100;
   const shouldFetch =
     Boolean(filtro?.forceRefresh) ||
     effectiveTs === 0 ||
@@ -551,7 +554,7 @@ export const getPatrullas = async (filtro?: {
       inflightPatrullasPromise = (async () => {
         try {
           const colRef = collection(db, PATRULLAS_COLLECTION);
-          const q = query(colRef, orderBy('numeroSecuencial', 'desc'), limit(400));
+          const q = query(colRef, orderBy('numeroSecuencial', 'desc'), limit(effectiveLimit));
           const snap = await getDocs(q);
 
           const items: Patrulla[] = [];

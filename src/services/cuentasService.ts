@@ -3,11 +3,14 @@ import {
   doc,
   getDocs,
   getDoc,
+  getDocFromServer,
   setDoc,
   deleteDoc,
   query,
   where,
   writeBatch,
+  type DocumentReference,
+  type DocumentSnapshot,
 } from 'firebase/firestore';
 import { initializeApp, deleteApp, type FirebaseApp } from 'firebase/app';
 import {
@@ -34,7 +37,6 @@ import { Cuenta, EstadoAcceso, Persona, RolUsuario, TipoServicio } from '../type
 import { registrarAuditLog } from './auditService';
 import { normalizarApellidoParaLogin, getRolSuffixParaLogin } from '../utils/credencialesHelper';
 import { getApellidoUG } from '../utils/ugNomenclatura';
-import { hashPassword } from '../utils/cryptoHelper';
 import {
   readScopedCache,
   writeScopedCache,
@@ -207,6 +209,45 @@ export const getCuentas = async (forceRefresh: boolean = false): Promise<Cuenta[
   return fetchAll;
 };
 
+const AUTH_READ_TIMEOUT_MS = 8000;
+
+const withAuthReadTimeout = <T,>(promise: Promise<T>, label: string): Promise<T> => {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err: any = new Error(`Tiempo de espera agotado (${label})`);
+      err.code = 'unavailable';
+      reject(err);
+    }, AUTH_READ_TIMEOUT_MS);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+};
+
+const getDocWithServerFallback = async (ref: DocumentReference): Promise<DocumentSnapshot> => {
+  const snap = await withAuthReadTimeout(getDoc(ref), `getDoc:${ref.path}`);
+  const isFromCache = Boolean(snap.metadata?.fromCache);
+  if (!snap.exists() && isFromCache) {
+    try {
+      return await withAuthReadTimeout(getDocFromServer(ref), `getDocFromServer:${ref.path}`);
+    } catch {
+      // Si el servidor falla en fallback, propagar o devolver según corresponda:
+      // lanzamos error transitorio para no confundir falta de red con cuenta inexistente.
+      const err: any = new Error('No se pudo confirmar la cuenta con el servidor.');
+      err.code = 'unavailable';
+      throw err;
+    }
+  }
+  return snap;
+};
+
 /**
  * Resuelve el uid de cuenta asociado a un Firebase Auth UID (directo o vía /auth_links/{fbUid}).
  */
@@ -221,7 +262,7 @@ export const resolveCuentaUidFromFirebaseUid = async (firebaseUid: string): Prom
     return cachedLinked;
   }
   try {
-    const linkSnap = await getDoc(doc(db, AUTH_LINKS_COLLECTION, firebaseUid));
+    const linkSnap = await getDocWithServerFallback(doc(db, AUTH_LINKS_COLLECTION, firebaseUid));
     if (linkSnap.exists()) {
       const data = linkSnap.data() as any;
       if (data?.cuentaUid && typeof data.cuentaUid === 'string') {
@@ -237,19 +278,25 @@ export const resolveCuentaUidFromFirebaseUid = async (firebaseUid: string): Prom
     if (isQuotaExceededError(err)) {
       throw err;
     }
-    // Fallback to direct uid
+    // Propagate transient error only when called strictly; direct fallback here returns firebaseUid
   }
   return firebaseUid;
 };
 
+export interface CuentaLookupResult {
+  cuenta: Cuenta | null;
+  transientError?: boolean;
+  error?: unknown;
+}
+
 /**
- * Obtiene una cuenta específica por su UID de cuenta (o resuelve enlace si corresponde).
+ * Busca la cuenta asociada a un UID distinguiendo entre "no existe / inactiva" y "error de red / caché".
  */
-export const getCuentaByUid = async (
+export const fetchCuentaByUidStrict = async (
   uid: string,
   options?: { forceRefresh?: boolean }
-): Promise<Cuenta | null> => {
-  if (!uid) return null;
+): Promise<CuentaLookupResult> => {
+  if (!uid) return { cuenta: null, transientError: false };
 
   if (!options?.forceRefresh) {
     const cachedSelf = readScopedCache<Cuenta>(
@@ -263,7 +310,7 @@ export const getCuentaByUid = async (
         if (idx >= 0) memoryCuentasCache[idx] = cachedSelf;
         else memoryCuentasCache.push(cachedSelf);
       }
-      return cachedSelf;
+      return { cuenta: cachedSelf, transientError: false };
     }
   }
 
@@ -274,17 +321,17 @@ export const getCuentaByUid = async (
       : null;
 
     if (cachedLinkedUid && cachedLinkedUid !== uid) {
-      const linkedDirectSnap = await getDoc(doc(db, CUENTAS_COLLECTION, cachedLinkedUid));
+      const linkedDirectSnap = await getDocWithServerFallback(doc(db, CUENTAS_COLLECTION, cachedLinkedUid));
       if (linkedDirectSnap.exists()) {
         const cuenta = { id: linkedDirectSnap.id, ...(linkedDirectSnap.data() as Omit<Cuenta, 'id'>) };
         writeScopedCache(`${CUENTA_SELF_CACHE_PREFIX}${uid}`, cuenta, uid);
-        return cuenta;
+        return { cuenta, transientError: false };
       }
       clearScopedCache(`${AUTH_LINK_CACHE_PREFIX}${uid}`);
     }
 
     const docRef = doc(db, CUENTAS_COLLECTION, uid);
-    const docSnap = await getDoc(docRef);
+    const docSnap = await getDocWithServerFallback(docRef);
     if (docSnap.exists()) {
       const cuenta = { id: docSnap.id, ...(docSnap.data() as Omit<Cuenta, 'id'>) };
       writeScopedCache(`${CUENTA_SELF_CACHE_PREFIX}${uid}`, cuenta, uid);
@@ -293,37 +340,55 @@ export const getCuentaByUid = async (
         if (idx >= 0) memoryCuentasCache[idx] = cuenta;
         else memoryCuentasCache.push(cuenta);
       }
-      return cuenta;
+      return { cuenta, transientError: false };
     }
 
-    const linkedUid = await resolveCuentaUidFromFirebaseUid(uid);
-    if (linkedUid && linkedUid !== uid) {
-      const linkedSnap = await getDoc(doc(db, CUENTAS_COLLECTION, linkedUid));
-      if (linkedSnap.exists()) {
-        const cuenta = { id: linkedSnap.id, ...(linkedSnap.data() as Omit<Cuenta, 'id'>) };
-        writeScopedCache(`${CUENTA_SELF_CACHE_PREFIX}${uid}`, cuenta, uid);
-        return cuenta;
+    const linkSnap = await getDocWithServerFallback(doc(db, AUTH_LINKS_COLLECTION, uid));
+    if (linkSnap.exists()) {
+      const linkData = linkSnap.data() as any;
+      const linkedUid = typeof linkData?.cuentaUid === 'string' ? linkData.cuentaUid : '';
+      if (linkedUid) {
+        writeScopedCache(`${AUTH_LINK_CACHE_PREFIX}${uid}`, linkedUid, uid);
+        if (linkedUid !== uid) {
+          const linkedSnap = await getDocWithServerFallback(doc(db, CUENTAS_COLLECTION, linkedUid));
+          if (linkedSnap.exists()) {
+            const cuenta = { id: linkedSnap.id, ...(linkedSnap.data() as Omit<Cuenta, 'id'>) };
+            writeScopedCache(`${CUENTA_SELF_CACHE_PREFIX}${uid}`, cuenta, uid);
+            return { cuenta, transientError: false };
+          }
+        }
       }
     }
 
-    return null;
+    return { cuenta: null, transientError: false };
   } catch (error) {
     console.warn('Error leyendo cuenta de Firestore por UID:', error);
     const memMatch = memoryCuentasCache?.find((c) => c.uid === uid || c.id === uid) || null;
-    if (memMatch) return memMatch;
+    if (memMatch) return { cuenta: memMatch, transientError: false };
 
     const staleSelf = readScopedCache<Cuenta>(
       `${CUENTA_SELF_CACHE_PREFIX}${uid}`,
       Number.MAX_SAFE_INTEGER,
       uid
     );
-    if (staleSelf) return staleSelf;
+    if (staleSelf) return { cuenta: staleSelf, transientError: false };
 
     if (isQuotaExceededError(error)) {
       throw error;
     }
-    return null;
+    return { cuenta: null, transientError: true, error };
   }
+};
+
+/**
+ * Obtiene una cuenta específica por su UID de cuenta (o resuelve enlace si corresponde).
+ */
+export const getCuentaByUid = async (
+  uid: string,
+  options?: { forceRefresh?: boolean }
+): Promise<Cuenta | null> => {
+  const res = await fetchCuentaByUidStrict(uid, options);
+  return res.cuenta;
 };
 
 export const getCuentaByPersonaId = async (personaId: string): Promise<Cuenta | null> => {
@@ -351,10 +416,22 @@ const claimAuthLinkAtomically = async (
   authEmail: string
 ): Promise<boolean> => {
   const lockRef = doc(db, CUENTA_LOCKS_COLLECTION, cuentaUid);
-  const existingLock = await getDoc(lockRef);
+  const linkRef = doc(db, AUTH_LINKS_COLLECTION, firebaseUid);
+  const existingLock = await getDocWithServerFallback(lockRef);
   if (existingLock.exists()) {
     const lockData = existingLock.data() as any;
     if (lockData?.firebaseUid === firebaseUid) {
+      // Auto-reparación si existía el bloqueo pero faltaba /auth_links/{firebaseUid}
+      const existingLink = await getDocWithServerFallback(linkRef);
+      if (!existingLink.exists()) {
+        await setDoc(linkRef, {
+          firebaseUid,
+          cuentaUid,
+          email: authEmail.toLowerCase(),
+          createdAt: new Date().toISOString(),
+        });
+      }
+      writeScopedCache(`${AUTH_LINK_CACHE_PREFIX}${firebaseUid}`, cuentaUid, firebaseUid);
       return true;
     }
     return false;
@@ -362,7 +439,7 @@ const claimAuthLinkAtomically = async (
 
   const now = new Date().toISOString();
   const batch = writeBatch(db);
-  batch.set(doc(db, AUTH_LINKS_COLLECTION, firebaseUid), {
+  batch.set(linkRef, {
     firebaseUid,
     cuentaUid,
     email: authEmail.toLowerCase(),
@@ -375,6 +452,7 @@ const claimAuthLinkAtomically = async (
     lockedAt: now,
   });
   await batch.commit();
+  writeScopedCache(`${AUTH_LINK_CACHE_PREFIX}${firebaseUid}`, cuentaUid, firebaseUid);
   return true;
 };
 
@@ -491,6 +569,11 @@ export const autenticarUsuarioPorCredenciales = async (
       };
     }
 
+    writeScopedCache(`${CUENTA_SELF_CACHE_PREFIX}${fbUid}`, cuenta, fbUid);
+    if (cuenta.uid && cuenta.uid !== fbUid) {
+      writeScopedCache(`${AUTH_LINK_CACHE_PREFIX}${fbUid}`, cuenta.uid, fbUid);
+    }
+
     return { success: true, cuenta };
   } catch (signInErr: any) {
     const code = signInErr?.code || '';
@@ -574,6 +657,8 @@ export const autenticarUsuarioPorCredenciales = async (
         };
       }
 
+      writeScopedCache(`${AUTH_LINK_CACHE_PREFIX}${fbUid}`, cuenta.uid, fbUid);
+      writeScopedCache(`${CUENTA_SELF_CACHE_PREFIX}${fbUid}`, cuenta, fbUid);
       return { success: true, cuenta };
     } catch (claimErr: any) {
       await cred.user.delete().catch(() => {});
@@ -855,14 +940,6 @@ export const crearCuenta = async (
   const docRef = doc(db, CUENTAS_COLLECTION, datos.uid);
   const now = new Date().toISOString();
 
-  let pHash: string | undefined;
-  let pSalt: string | undefined;
-  if (passTrim) {
-    const res = await hashPassword(passTrim);
-    pHash = res.hash;
-    pSalt = res.salt;
-  }
-
   const cleanEmail = datos.email.toLowerCase().trim();
   const cleanUsername = datos.username ? datos.username.trim().toLowerCase() : undefined;
   let resolvedTipoServicio: TipoServicio = datos.tipoServicio || 'GUARDIA';
@@ -895,8 +972,6 @@ export const crearCuenta = async (
     rol: datos.rol,
     tipoServicio: resolvedTipoServicio,
     requiereCambioCredenciales: requiresChange,
-    passwordHash: pHash,
-    passwordSalt: pSalt,
     activo: datos.activo !== undefined ? datos.activo : true,
     fechaCreacion: now,
     ultimoAcceso: now,
@@ -964,8 +1039,6 @@ export const modificarCuenta = async (
     throw new Error(WRITE_BLOCKED_ERROR_MESSAGE);
   }
 
-  let passwordHash = anterior.passwordHash;
-  let passwordSalt = anterior.passwordSalt;
   let requiereCambioCredenciales = anterior.requiereCambioCredenciales;
 
   if (passTrim) {
@@ -975,9 +1048,6 @@ export const modificarCuenta = async (
     } else {
       await provisionarFirebaseAuthSecundario(cleanEmail, passTrim, uid);
     }
-    const res = await hashPassword(passTrim);
-    passwordHash = res.hash;
-    passwordSalt = res.salt;
     if (datos.rol === 'ADMIN' || (cleanUsername && passTrim.toLowerCase() !== cleanUsername)) {
       requiereCambioCredenciales = false;
     }
@@ -1003,8 +1073,6 @@ export const modificarCuenta = async (
     nombre: cleanNombre,
     email: cleanEmail,
     username: cleanUsername,
-    passwordHash,
-    passwordSalt,
     requiereCambioCredenciales:
       datos.rol === 'ADMIN' ? false : requiereCambioCredenciales,
     rol: datos.rol,
@@ -1013,6 +1081,8 @@ export const modificarCuenta = async (
     tipoServicio: resolvedTipoServicio,
   };
   delete (cuentaActualizada as any).password;
+  delete (cuentaActualizada as any).passwordHash;
+  delete (cuentaActualizada as any).passwordSalt;
 
   const docRef = doc(db, CUENTAS_COLLECTION, uid);
   await setDoc(docRef, sanitizeCuentaForFirestore(cuentaActualizada), { merge: true });
@@ -1265,14 +1335,11 @@ export const asegurarCuentasParaPersonas = async (
       p.nombre,
       p.empleo
     );
-    const { hash, salt } = await hashPassword(defaultUser);
     const nuevaCuenta: Cuenta = {
       id: `user-${p.id}`,
       uid: `user-${p.id}`,
       personaId: p.id,
       username: defaultUser,
-      passwordHash: hash,
-      passwordSalt: salt,
       email: defaultEmail,
       nombre: p.nombre,
       rol: 'USUARIO',
@@ -1335,7 +1402,6 @@ export const restablecerPrimerAccesoGlobal = async (
       baseNombre,
       baseEmpleo
     );
-    const { hash, salt } = await hashPassword(defaultUser);
 
     ops.push((batch) => {
       batch.set(
@@ -1344,8 +1410,6 @@ export const restablecerPrimerAccesoGlobal = async (
           username: defaultUser,
           email: defaultEmail,
           requiereCambioCredenciales: true,
-          passwordHash: hash,
-          passwordSalt: salt,
         },
         { merge: true }
       );
@@ -1433,7 +1497,6 @@ export const asignarPasswordCuentaAdmin = async (
     await provisionarFirebaseAuthSecundario(cleanEmail, passTrim, uid);
   }
 
-  const { hash, salt } = await hashPassword(passTrim);
   const matchesInitialUser = Boolean(cleanUsername && passTrim.toLowerCase() === cleanUsername);
   const requiereCambio =
     anterior.rol === 'ADMIN'
@@ -1444,8 +1507,6 @@ export const asignarPasswordCuentaAdmin = async (
   await setDoc(
     docRef,
     {
-      passwordHash: hash,
-      passwordSalt: salt,
       requiereCambioCredenciales: requiereCambio,
     },
     { merge: true }
@@ -1453,11 +1514,11 @@ export const asignarPasswordCuentaAdmin = async (
 
   const actualizada: Cuenta = {
     ...anterior,
-    passwordHash: hash,
-    passwordSalt: salt,
     requiereCambioCredenciales: requiereCambio,
   };
   delete (actualizada as any).password;
+  delete (actualizada as any).passwordHash;
+  delete (actualizada as any).passwordSalt;
 
   clearScopedCache(CUENTA_SELF_CACHE_PREFIX);
 
@@ -1527,7 +1588,6 @@ export const restablecerPrimerAccesoIndividual = async (
     baseNombre,
     baseEmpleo
   );
-  const { hash, salt } = await hashPassword(defaultUser);
 
   const linksSnap = await getDocs(
     query(collection(db, AUTH_LINKS_COLLECTION), where('cuentaUid', '==', uid))
@@ -1542,8 +1602,6 @@ export const restablecerPrimerAccesoIndividual = async (
       username: defaultUser,
       email: defaultEmail,
       requiereCambioCredenciales: true,
-      passwordHash: hash,
-      passwordSalt: salt,
     },
     { merge: true }
   );
@@ -1567,10 +1625,10 @@ export const restablecerPrimerAccesoIndividual = async (
     username: defaultUser,
     email: defaultEmail,
     requiereCambioCredenciales: true,
-    passwordHash: hash,
-    passwordSalt: salt,
   };
   delete (actualizada as any).password;
+  delete (actualizada as any).passwordHash;
+  delete (actualizada as any).passwordSalt;
 
   if (memoryCuentasCache) {
     const idx = memoryCuentasCache.findIndex((c) => c.uid === uid || c.id === uid);
