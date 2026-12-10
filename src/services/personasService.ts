@@ -168,27 +168,28 @@ export const syncDirectorioOperativo = async (personasList: Persona[]): Promise<
 export const getPersonasPublicas = async (
   currentPersonaId?: string | null,
   isAdmin: boolean = false,
-  tipoServicio?: TipoServicio
+  tipoServicio?: TipoServicio,
+  forceRefresh: boolean = false
 ): Promise<Persona[]> => {
   if (isAdmin) {
-    const todas = await getPersonas({ activoOnly: true, tipoServicio });
+    const todas = await getPersonas({ activoOnly: true, tipoServicio, forceRefresh });
     return todas.map((p) => sanitizePersonaForUser(p, currentPersonaId, true));
   }
 
   const scopeKey = tipoServicio || 'ALL';
-  const cached = memoryDirectorioCache.get(scopeKey);
+  const cached = !forceRefresh ? memoryDirectorioCache.get(scopeKey) : undefined;
   const scopedCachedDir =
-    !cached || Date.now() - cached.ts >= CACHE_TTL_MS || cached.data.length === 0
+    !forceRefresh && (!cached || Date.now() - cached.ts >= CACHE_TTL_MS || cached.data.length === 0)
       ? readScopedCache<Persona[]>(`${DIRECTORIO_CACHE_PREFIX}${scopeKey}`, CACHE_TTL_MS)
       : null;
   let directorio: Persona[] = [];
 
-  if (cached && Date.now() - cached.ts < CACHE_TTL_MS && cached.data.length > 0) {
+  if (!forceRefresh && cached && Date.now() - cached.ts < CACHE_TTL_MS && cached.data.length > 0) {
     directorio = cached.data;
-  } else if (scopedCachedDir && scopedCachedDir.length > 0) {
+  } else if (!forceRefresh && scopedCachedDir && scopedCachedDir.length > 0) {
     directorio = scopedCachedDir;
     memoryDirectorioCache.set(scopeKey, { data: scopedCachedDir, ts: Date.now() });
-  } else if (inflightDirectorioPromises.has(scopeKey)) {
+  } else if (!forceRefresh && inflightDirectorioPromises.has(scopeKey)) {
     directorio = await inflightDirectorioPromises.get(scopeKey)!;
   } else {
     const fetchPromise = (async () => {

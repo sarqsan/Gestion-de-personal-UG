@@ -55,7 +55,7 @@ interface AuthContextType {
   volverModoAdmin: () => Promise<void>;
   logout: () => Promise<void>;
   refreshUserData: () => Promise<void>;
-  refreshPersonas: () => Promise<void>;
+  refreshPersonas: (options?: { forceRefresh?: boolean }) => Promise<void>;
   resetSessionAndReload: () => Promise<void>;
 }
 
@@ -425,12 +425,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await logout();
   };
 
-  const refreshPersonas = async () => {
+  const refreshPersonas = async (options?: { forceRefresh?: boolean }) => {
+    const forceRefresh = Boolean(options?.forceRefresh);
     try {
       if (previewPersona && currentCuenta?.rol === 'ADMIN') {
         const tipoServicio =
           previewPersona.tipoServicio || (previewPersona.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA');
-        const fullUnitList = await getPersonas({ activoOnly: true, tipoServicio });
+        const fullUnitList = await getPersonas({ activoOnly: true, tipoServicio, forceRefresh });
         const maskedList = (fullUnitList || []).map((p) =>
           sanitizePersonaForUser(p, previewPersona.id, false)
         );
@@ -441,8 +442,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const isAdminUser = currentCuenta?.rol === 'ADMIN';
       const userTipoServicio = currentCuenta?.tipoServicio || currentPersona?.tipoServicio || 'GUARDIA';
       const personList = isAdminUser
-        ? await getPersonas({ activoOnly: true })
-        : await getPersonasPublicas(currentCuenta?.personaId, false, userTipoServicio);
+        ? await getPersonas({ activoOnly: true, forceRefresh })
+        : await getPersonasPublicas(currentCuenta?.personaId, false, userTipoServicio, forceRefresh);
       setPersonas(personList || []);
     } catch (err) {
       console.warn('Error refrescando personas:', err);

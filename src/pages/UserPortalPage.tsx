@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../firebase/context';
 import {
   CuadranteMaestro,
@@ -84,7 +84,7 @@ import {
 } from '../utils/ugNomenclatura';
 
 export const UserPortalPage: React.FC = () => {
-  const { currentCuenta, currentPersona, logout, isAdminPreviewMode, volverModoAdmin, personas } = useAuth();
+  const { currentCuenta, currentPersona, logout, isAdminPreviewMode, volverModoAdmin, personas, refreshPersonas } = useAuth();
 
   const maskOpts = useMemo(
     () => ({
@@ -126,6 +126,14 @@ export const UserPortalPage: React.FC = () => {
   const [isDetalleDiasModalOpen, setIsDetalleDiasModalOpen] = useState(false);
   const [solicitudesAusenciaUS, setSolicitudesAusenciaUS] = useState<SolicitudAusenciaUS[]>([]);
   const [isNotificacionesOpen, setIsNotificacionesOpen] = useState(false);
+
+  // Estado de actualización manual (con cooldown anti-lecturas repetidas)
+  const [isRefreshingData, setIsRefreshingData] = useState(false);
+  const [refreshCooldownSec, setRefreshCooldownSec] = useState(0);
+  const [lastManualRefreshAt, setLastManualRefreshAt] = useState<string | null>(null);
+  const [refreshFeedbackError, setRefreshFeedbackError] = useState<string | null>(null);
+  const cuadranteSeleccionadoIdRef = useRef<string | null>(null);
+  cuadranteSeleccionadoIdRef.current = cuadranteSeleccionadoVista?.id || null;
 
   const userTipoServicio: TipoServicio =
     currentPersona?.tipoServicio ||
@@ -170,7 +178,7 @@ export const UserPortalPage: React.FC = () => {
   // Cargar datos (Soporte Dual Cuadrante: En Vigor + Siguiente; históricos bajo demanda)
   const cargarDatos = async (
     optionsOrEvent?: { skipRealtimeCollections?: boolean; forceRefresh?: boolean } | unknown
-  ) => {
+  ): Promise<boolean> => {
     const opts =
       optionsOrEvent && typeof optionsOrEvent === 'object'
         ? (optionsOrEvent as { skipRealtimeCollections?: boolean; forceRefresh?: boolean })
@@ -227,6 +235,12 @@ export const UserPortalPage: React.FC = () => {
       if (siguiente) prioritariosMap.set(siguiente.id, siguiente);
       if (cuadranteDefault && !prioritariosMap.has(cuadranteDefault.id)) {
         prioritariosMap.set(cuadranteDefault.id, cuadranteDefault);
+      }
+      if (forceRefresh && cuadranteSeleccionadoIdRef.current) {
+        const seleccionadoActual = confirmados.find((c) => c.id === cuadranteSeleccionadoIdRef.current);
+        if (seleccionadoActual && !prioritariosMap.has(seleccionadoActual.id)) {
+          prioritariosMap.set(seleccionadoActual.id, seleccionadoActual);
+        }
       }
       const cuadrantesACargar = Array.from(prioritariosMap.values());
 
@@ -301,8 +315,10 @@ export const UserPortalPage: React.FC = () => {
           console.warn('No se pudieron cargar las patrullas:', e);
         }
       }
+      return true;
     } catch (err) {
       console.error('Error cargando datos de usuario:', err);
+      return false;
     }
   };
 
@@ -342,6 +358,38 @@ export const UserPortalPage: React.FC = () => {
       cancelled = true;
     };
   }, [cuadranteSeleccionadoVista?.id, userTipoServicio]);
+
+  useEffect(() => {
+    if (refreshCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setRefreshCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [refreshCooldownSec]);
+
+  const handleManualRefresh = async () => {
+    if (isRefreshingData || refreshCooldownSec > 0) return;
+    setIsRefreshingData(true);
+    setRefreshFeedbackError(null);
+    try {
+      const [okDatos] = await Promise.all([
+        cargarDatos({ skipRealtimeCollections: true, forceRefresh: true }),
+        refreshPersonas({ forceRefresh: true }),
+      ]);
+      if (okDatos) {
+        setLastManualRefreshAt(
+          new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
+        );
+        setRefreshCooldownSec(25);
+      } else {
+        setRefreshFeedbackError('No se pudo actualizar ahora. Revisa tu conexión e inténtalo de nuevo.');
+      }
+    } catch {
+      setRefreshFeedbackError('No se pudo actualizar ahora. Revisa tu conexión e inténtalo de nuevo.');
+    } finally {
+      setIsRefreshingData(false);
+    }
+  };
 
   useEffect(() => {
     cargarDatos({ skipRealtimeCollections: true });
@@ -949,11 +997,47 @@ export const UserPortalPage: React.FC = () => {
                 ) : (
                   <>Grupo: <strong>{NOMBRE_GRUPO_UG}</strong> • Turnos de Guardia 24h</>
                 )}
+                {lastManualRefreshAt && (
+                  <span className="ml-2 text-emerald-600 dark:text-emerald-400 font-semibold">
+                    • Actualizado a las {lastManualRefreshAt}
+                  </span>
+                )}
               </p>
+              {refreshFeedbackError && (
+                <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                  {refreshFeedbackError}
+                </p>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-end sm:self-auto">
+          <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
+            <button
+              id="btn-user-actualizar-cuadrante"
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={isRefreshingData || refreshCooldownSec > 0}
+              className={`flex items-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
+                isRefreshingData || refreshCooldownSec > 0
+                  ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-500'
+                  : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/70 cursor-pointer'
+              }`}
+              title={
+                refreshCooldownSec > 0
+                  ? `Espera ${refreshCooldownSec}s antes de volver a consultar el servidor`
+                  : 'Descargar la versión más reciente del cuadrante desde el servidor'
+              }
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingData ? 'animate-spin' : ''}`} />
+              <span>
+                {isRefreshingData
+                  ? 'Actualizando...'
+                  : refreshCooldownSec > 0
+                  ? `Actualizado (${refreshCooldownSec}s)`
+                  : 'Actualizar'}
+              </span>
+            </button>
+
             {!isAdminPreviewMode && (
               <button
                 id="btn-user-cambiar-password"
