@@ -8,6 +8,7 @@ import {
   ServicioDia,
   SolicitudCambio,
   IncidenciaAusencia,
+  TipoServicio,
 } from '../types';
 import { StatCard } from '../components/common/StatCard';
 import { formatFecha, formatAccionAudit } from '../utils/formatters';
@@ -51,6 +52,8 @@ import {
   FileText,
   Palmtree,
   Database,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { AdminTab } from '../components/common/Sidebar';
 import {
@@ -63,6 +66,7 @@ interface AdminDashboardPageProps {
   personas: Persona[];
   todasLasPersonas?: Persona[];
   cuentas: Cuenta[];
+  tipoServicio?: TipoServicio;
   stats: StatsPersonal;
   recentLogs: AuditLog[];
   solicitudesCambioProp?: SolicitudCambio[];
@@ -79,6 +83,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   personas,
   todasLasPersonas,
   cuentas,
+  tipoServicio = 'GUARDIA',
   stats,
   recentLogs,
   solicitudesCambioProp,
@@ -89,6 +94,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   pendingSolicitudId,
   onClearPendingSolicitud,
 }) => {
+  const isUS = tipoServicio === 'US';
   const [cuadranteActivo, setCuadranteActivo] = useState<CuadranteMaestro | null>(null);
   const [servicios, setServicios] = useState<ServicioDia[]>([]);
   const [solicitudesLocal, setSolicitudesLocal] = useState<SolicitudCambio[]>([]);
@@ -116,15 +122,33 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     );
     setLoadingAcciones(true);
     try {
-      const cuadrantes = await getCuadrantes({ tipoServicio: 'GUARDIA' });
+      const hoy = new Date().toISOString().split('T')[0];
+      const manana = new Date(Date.now() + 86400000).toISOString().split('T')[0];
+      const cuadrantes = await getCuadrantes({ tipoServicio });
+      const confirmados = cuadrantes.filter(
+        (c) => c.estado === 'CONFIRMADO' || c.estado === 'SIMULACION'
+      );
       const activo =
-        cuadrantes.find((c) => c.estado === 'CONFIRMADO' || c.estado === 'SIMULACION') ||
-        cuadrantes[0];
-      setCuadranteActivo(activo || null);
+        confirmados.find((c) => c.fechaInicio <= hoy && c.fechaFin >= hoy) ||
+        confirmados[0] ||
+        cuadrantes[0] ||
+        null;
+      setCuadranteActivo(activo);
 
       if (activo) {
-        const srvs = await getServiciosByCuadranteId(activo.id);
+        let srvs = await getServiciosByCuadranteId(activo.id);
+        if (!srvs.some((s) => s.fecha === manana)) {
+          const sigManana = confirmados.find(
+            (c) => c.id !== activo.id && c.fechaInicio <= manana && c.fechaFin >= manana
+          );
+          if (sigManana) {
+            const srvsManana = await getServiciosByCuadranteId(sigManana.id);
+            srvs = [...srvs, ...srvsManana];
+          }
+        }
         setServicios(srvs);
+      } else {
+        setServicios([]);
       }
 
       if (!skipRealtime) {
@@ -139,7 +163,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         }
       }
 
-      const incs = activo ? await getIncidenciasAusencia(activo.id) : await getIncidenciasAusencia();
+      const incs =
+        !isUS && activo ? await getIncidenciasAusencia(activo.id) : await getIncidenciasAusencia();
       setIncidencias(incs);
     } catch (err) {
       console.error('Error cargando acciones pendientes admin:', err);
@@ -149,6 +174,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   };
 
   useEffect(() => {
+    setServicios([]);
+    setCuadranteActivo(null);
     cargarDatosOperativos({ skipRealtimeCollections: true });
 
     const unsubscribeSolicitudes = hasExternalSolicitudes
@@ -167,7 +194,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       unsubscribeSolicitudes();
       unsubscribeAusenciasUS();
     };
-  }, [hasExternalSolicitudes, hasExternalAusenciasUS]);
+  }, [hasExternalSolicitudes, hasExternalAusenciasUS, tipoServicio]);
 
   // Si se abre desde una notificación con referencia específica
   useEffect(() => {
@@ -289,12 +316,22 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
   // Ratificar cobertura
   const handleRatificarCobertura = async (inc: IncidenciaAusencia) => {
-    if (!cuadranteActivo) return;
+    let targetCuadranteId = inc.cuadranteId || (!isUS ? cuadranteActivo?.id : undefined);
+    let targetServicios = !isUS && targetCuadranteId === cuadranteActivo?.id ? servicios : [];
+    if (!targetCuadranteId) {
+      const ugList = await getCuadrantes({ tipoServicio: 'GUARDIA' });
+      const ugActivo = ugList.find((c) => c.estado === 'CONFIRMADO' || c.estado === 'SIMULACION') || ugList[0];
+      targetCuadranteId = ugActivo?.id;
+    }
+    if (!targetCuadranteId) return;
+    if (targetServicios.length === 0) {
+      targetServicios = await getServiciosByCuadranteId(targetCuadranteId);
+    }
     const res = await ratificarCoberturaAdmin({
       incidencia: inc,
       adminInfo,
-      cuadranteId: cuadranteActivo.id,
-      servicios,
+      cuadranteId: targetCuadranteId,
+      servicios: targetServicios,
     });
     alert(res.message);
     cargarDatosOperativos();
@@ -339,27 +376,35 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
             <span className="rounded-full bg-emerald-500/20 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-bold tracking-wider text-emerald-300 uppercase">
-              {NOMBRE_GRUPO_UG} — Ciclo Operativo {cuadranteActivo?.nombre || '2026 - 2027'}
+              {isUS ? 'Unidad U.S.' : NOMBRE_GRUPO_UG} — Ciclo Operativo {cuadranteActivo?.nombre || '2026 - 2027'}
             </span>
             <span className="text-xs text-slate-400">
               Gestión Dinámica de Rotación
             </span>
           </div>
           <h2 className="text-2xl font-black tracking-tight sm:text-3xl">
-            {stats.personalActivo} Personas Activas ({NOMBRE_GRUPO_UG})
+            {stats.personalActivo} Personas Activas ({isUS ? 'Unidad U.S.' : NOMBRE_GRUPO_UG})
           </h2>
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1 font-bold text-blue-300">
-              <span className="h-2 w-2 rounded-full bg-blue-400" />
-              {stats.rol1Activos} ROL 1
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1 font-bold text-emerald-300">
-              <span className="h-2 w-2 rounded-full bg-emerald-400" />
-              {stats.rol2Activos} ROL 2
-            </span>
-            <span className="text-slate-400">
-              • Turnos 24h (2 ROL 1 + 2 ROL 2 titulares | 1 ROL 1 + 1 ROL 2 imaginaria)
-            </span>
+            {isUS ? (
+              <span className="text-slate-300">
+                Turnos 12h (Diurno 07:00–19:00 • Nocturno 19:00–07:00/07:45 • Imaginaria 24h)
+              </span>
+            ) : (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1 font-bold text-blue-300">
+                  <span className="h-2 w-2 rounded-full bg-blue-400" />
+                  {stats.rol1Activos} ROL 1
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1 font-bold text-emerald-300">
+                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                  {stats.rol2Activos} ROL 2
+                </span>
+                <span className="text-slate-400">
+                  • Turnos 24h (2 ROL 1 + 2 ROL 2 titulares | 1 ROL 1 + 1 ROL 2 imaginaria)
+                </span>
+              </>
+            )}
           </div>
         </div>
 
@@ -756,122 +801,181 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         )}
       </div>
 
-      {/* SERVICIO DE HOY Y SERVICIO DE MAÑANA (24 Horas: 09:00 a 09:00) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Servicio de Hoy */}
-        <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-              <h3 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider">
-                Servicio de Guardia de Hoy ({hoyStr})
-              </h3>
+      {/* SERVICIO DE HOY Y SERVICIO DE MAÑANA */}
+      {(() => {
+        const personasPool = todasLasPersonas && todasLasPersonas.length > 0 ? todasLasPersonas : personas;
+        const resolveNombreUS = (slot: any): string => {
+          const p = personasPool.find((x) => x.id === slot?.personaIdReal);
+          return p?.nombre || slot?.nombre || slot?.personaNombre || 'Sin asignar';
+        };
+
+        const renderTarjetaDia = (
+          srvRaw: ServicioDia | undefined,
+          fechaStr: string,
+          esHoy: boolean
+        ) => {
+          const srvUS = srvRaw as any;
+          const esServicioUSValido = isUS && Boolean(srvUS?.diurno && srvUS?.nocturno);
+          const esServicioUGValido = !isUS && Boolean(srvRaw?.titulares);
+          const finNocturno = srvUS?.nocturno?.horaFin || (srvUS?.esNocturnoProlongado ? '07:45' : '07:00');
+          const horasNocturno = srvUS?.nocturno?.horas ?? (srvUS?.esNocturnoProlongado ? 12.75 : 12);
+
+          return (
+            <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5 gap-2">
+                <div className="flex items-center gap-2">
+                  {esHoy ? (
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                  ) : (
+                    <Clock className="w-4 h-4 text-blue-500 shrink-0" />
+                  )}
+                  <h3 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider">
+                    {isUS
+                      ? esHoy
+                        ? `Servicio U.S. de Hoy (${fechaStr})`
+                        : `Servicio U.S. de Mañana (${fechaStr})`
+                      : esHoy
+                      ? `Servicio de Guardia de Hoy (${fechaStr})`
+                      : `Servicio de Guardia de Mañana (${fechaStr})`}
+                  </h3>
+                </div>
+                <span className="text-[11px] font-bold text-slate-500 whitespace-nowrap">
+                  {isUS ? 'Turnos 12h (D / N)' : '09:00 h a 09:00 h'}
+                </span>
+              </div>
+
+              {isUS ? (
+                esServicioUSValido ? (
+                  <div className="space-y-2.5 text-xs">
+                    {/* Turno Diurno 07:00 a 19:00 */}
+                    <div className="p-2.5 bg-amber-50/70 dark:bg-amber-950/20 rounded-xl border border-amber-200/80 dark:border-amber-900/60 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                        <span className="flex items-center gap-1 uppercase">
+                          <Sun className="w-3.5 h-3.5" />
+                          Turno Diurno
+                        </span>
+                        <span>07:00 h a 19:00 h (12h)</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-amber-100 dark:border-amber-900/40">
+                          <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400 block">DIURNO (1):</span>
+                          <span className="font-semibold text-slate-900 dark:text-white truncate block">
+                            {resolveNombreUS(srvUS.diurno?.titulares?.[0])}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-amber-100 dark:border-amber-900/40">
+                          <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400 block">DIURNO (2):</span>
+                          <span className="font-semibold text-slate-900 dark:text-white truncate block">
+                            {resolveNombreUS(srvUS.diurno?.titulares?.[1])}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Turno Nocturno 19:00 a 07:00 / 07:45 */}
+                    <div className="p-2.5 bg-indigo-50/70 dark:bg-indigo-950/20 rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] font-bold text-indigo-800 dark:text-indigo-300">
+                        <span className="flex items-center gap-1 uppercase">
+                          <Moon className="w-3.5 h-3.5" />
+                          Turno Nocturno
+                        </span>
+                        <span>19:00 h a {finNocturno} h ({horasNocturno}h)</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-indigo-100 dark:border-indigo-900/40">
+                          <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-400 block">NOCTURNO (1):</span>
+                          <span className="font-semibold text-slate-900 dark:text-white truncate block">
+                            {resolveNombreUS(srvUS.nocturno?.titulares?.[0])}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 border border-indigo-100 dark:border-indigo-900/40">
+                          <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-400 block">NOCTURNO (2):</span>
+                          <span className="font-semibold text-slate-900 dark:text-white truncate block">
+                            {resolveNombreUS(srvUS.nocturno?.titulares?.[1])}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Imaginaria 24h (00:00 a 24:00) */}
+                    <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 text-[11px]">
+                      <span>
+                        <strong>Imaginaria (00:00 a 24:00):</strong>{' '}
+                        {resolveNombreUS(srvUS.imaginaria)}
+                      </span>
+                      {Array.isArray(srvUS.presentes) && srvUS.presentes.length > 0 && (
+                        <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                          Presentes (07:30–14:30): {srvUS.presentes.length}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-center py-4 text-xs text-slate-400">
+                    {loadingAcciones
+                      ? 'Cargando servicio U.S....'
+                      : `No hay servicio U.S. programado ${esHoy ? 'hoy' : 'mañana'} en el cuadrante.`}
+                  </div>
+                )
+              ) : esServicioUGValido && srvRaw ? (
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="p-2.5 bg-blue-50/60 dark:bg-blue-950/20 rounded-xl border border-blue-100 dark:border-blue-900">
+                    <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 block">ROL 1 (Titular 1):</span>
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {formatUsuarioUG(personasPool.find((p) => p.id === srvRaw.titulares.rol1[0]?.personaIdReal), 'ROL 1')}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-blue-50/60 dark:bg-blue-950/20 rounded-xl border border-blue-100 dark:border-blue-900">
+                    <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 block">ROL 1 (Titular 2):</span>
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {formatUsuarioUG(personasPool.find((p) => p.id === srvRaw.titulares.rol1[1]?.personaIdReal), 'ROL 1')}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-emerald-50/60 dark:bg-emerald-950/20 rounded-xl border border-emerald-100 dark:border-emerald-900">
+                    <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 block">ROL 2 (Titular 1):</span>
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {formatUsuarioUG(personasPool.find((p) => p.id === srvRaw.titulares.rol2[0]?.personaIdReal), 'ROL 2')}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-emerald-50/60 dark:bg-emerald-950/20 rounded-xl border border-emerald-100 dark:border-emerald-900">
+                    <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 block">ROL 2 (Titular 2):</span>
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {formatUsuarioUG(personasPool.find((p) => p.id === srvRaw.titulares.rol2[1]?.personaIdReal), 'ROL 2')}
+                    </span>
+                  </div>
+                  <div className="col-span-2 p-2 bg-amber-50/60 dark:bg-amber-950/20 rounded-xl border border-amber-100 dark:border-amber-900 flex justify-between text-[11px]">
+                    <span>
+                      <strong>Imaginaria (ROL 1):</strong> {formatUsuarioUG(personasPool.find((p) => p.id === srvRaw.imaginarias.rol1.personaIdReal), 'ROL 1')}
+                    </span>
+                    <span>
+                      <strong>Imaginaria (ROL 2):</strong> {formatUsuarioUG(personasPool.find((p) => p.id === srvRaw.imaginarias.rol2.personaIdReal), 'ROL 2')}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-center py-4 text-xs text-slate-400">
+                  {loadingAcciones
+                    ? 'Cargando servicio de guardia...'
+                    : `No hay guardia programada ${esHoy ? 'hoy' : 'mañana'} en el cuadrante.`}
+                </div>
+              )}
             </div>
-            <span className="text-[11px] font-bold text-slate-500">09:00 h a 09:00 h</span>
+          );
+        };
+
+        return (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {renderTarjetaDia(servicioHoy, hoyStr, true)}
+            {renderTarjetaDia(servicioManana, mananaStr, false)}
           </div>
-
-          {servicioHoy ? (
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="p-2.5 bg-blue-50/60 dark:bg-blue-950/20 rounded-xl border border-blue-100 dark:border-blue-900">
-                <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 block">ROL 1 (Titular 1):</span>
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  {formatUsuarioUG(personas.find((p) => p.id === servicioHoy.titulares.rol1[0]?.personaIdReal), 'ROL 1')}
-                </span>
-              </div>
-              <div className="p-2.5 bg-blue-50/60 dark:bg-blue-950/20 rounded-xl border border-blue-100 dark:border-blue-900">
-                <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 block">ROL 1 (Titular 2):</span>
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  {formatUsuarioUG(personas.find((p) => p.id === servicioHoy.titulares.rol1[1]?.personaIdReal), 'ROL 1')}
-                </span>
-              </div>
-              <div className="p-2.5 bg-emerald-50/60 dark:bg-emerald-950/20 rounded-xl border border-emerald-100 dark:border-emerald-900">
-                <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 block">ROL 2 (Titular 1):</span>
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  {formatUsuarioUG(personas.find((p) => p.id === servicioHoy.titulares.rol2[0]?.personaIdReal), 'ROL 2')}
-                </span>
-              </div>
-              <div className="p-2.5 bg-emerald-50/60 dark:bg-emerald-950/20 rounded-xl border border-emerald-100 dark:border-emerald-900">
-                <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 block">ROL 2 (Titular 2):</span>
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  {formatUsuarioUG(personas.find((p) => p.id === servicioHoy.titulares.rol2[1]?.personaIdReal), 'ROL 2')}
-                </span>
-              </div>
-              <div className="col-span-2 p-2 bg-amber-50/60 dark:bg-amber-950/20 rounded-xl border border-amber-100 dark:border-amber-900 flex justify-between text-[11px]">
-                <span>
-                  <strong>Imaginaria (ROL 1):</strong> {formatUsuarioUG(personas.find((p) => p.id === servicioHoy.imaginarias.rol1.personaIdReal), 'ROL 1')}
-                </span>
-                <span>
-                  <strong>Imaginaria (ROL 2):</strong> {formatUsuarioUG(personas.find((p) => p.id === servicioHoy.imaginarias.rol2.personaIdReal), 'ROL 2')}
-                </span>
-              </div>
-            </div>
-          ) : (
-            <div className="text-center py-4 text-xs text-slate-400">
-              No hay guardia programada hoy en el cuadrante.
-            </div>
-          )}
-        </div>
-
-        {/* Servicio de Mañana */}
-        <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
-            <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-blue-500" />
-              <h3 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider">
-                Servicio de Guardia de Mañana ({mananaStr})
-              </h3>
-            </div>
-            <span className="text-[11px] font-bold text-slate-500">09:00 h a 09:00 h</span>
-          </div>
-
-          {servicioManana ? (
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="p-2.5 bg-blue-50/60 dark:bg-blue-950/20 rounded-xl border border-blue-100 dark:border-blue-900">
-                <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 block">ROL 1 (Titular 1):</span>
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  {formatUsuarioUG(personas.find((p) => p.id === servicioManana.titulares.rol1[0]?.personaIdReal), 'ROL 1')}
-                </span>
-              </div>
-              <div className="p-2.5 bg-blue-50/60 dark:bg-blue-950/20 rounded-xl border border-blue-100 dark:border-blue-900">
-                <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 block">ROL 1 (Titular 2):</span>
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  {formatUsuarioUG(personas.find((p) => p.id === servicioManana.titulares.rol1[1]?.personaIdReal), 'ROL 1')}
-                </span>
-              </div>
-              <div className="p-2.5 bg-emerald-50/60 dark:bg-emerald-950/20 rounded-xl border border-emerald-100 dark:border-emerald-900">
-                <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 block">ROL 2 (Titular 1):</span>
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  {formatUsuarioUG(personas.find((p) => p.id === servicioManana.titulares.rol2[0]?.personaIdReal), 'ROL 2')}
-                </span>
-              </div>
-              <div className="p-2.5 bg-emerald-50/60 dark:bg-emerald-950/20 rounded-xl border border-emerald-100 dark:border-emerald-900">
-                <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 block">ROL 2 (Titular 2):</span>
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  {formatUsuarioUG(personas.find((p) => p.id === servicioManana.titulares.rol2[1]?.personaIdReal), 'ROL 2')}
-                </span>
-              </div>
-              <div className="col-span-2 p-2 bg-amber-50/60 dark:bg-amber-950/20 rounded-xl border border-amber-100 dark:border-amber-900 flex justify-between text-[11px]">
-                <span>
-                  <strong>Imaginaria (ROL 1):</strong> {formatUsuarioUG(personas.find((p) => p.id === servicioManana.imaginarias.rol1.personaIdReal), 'ROL 1')}
-                </span>
-                <span>
-                  <strong>Imaginaria (ROL 2):</strong> {formatUsuarioUG(personas.find((p) => p.id === servicioManana.imaginarias.rol2.personaIdReal), 'ROL 2')}
-                </span>
-              </div>
-            </div>
-          ) : (
-            <div className="text-center py-4 text-xs text-slate-400">
-              No hay guardia programada mañana en el cuadrante.
-            </div>
-          )}
-        </div>
-      </div>
+        );
+      })()}
 
       {/* Grid de Tarjetas de Métricas */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           id="stat-personal-activo"
-          title="Personal Activo U.G."
+          title={isUS ? 'Personal Activo U.S.' : 'Personal Activo U.G.'}
           value={stats.personalActivo}
           subtitle="Plantilla operativa actual"
           icon={<Users className="h-5 w-5 text-blue-600" />}
@@ -988,7 +1092,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         onClose={() => setModalSolicitudAdmin(null)}
         solicitud={modalSolicitudAdmin}
         adminInfo={adminInfo}
-        servicios={modalSolicitudAdmin && getUnidadSolicitud(modalSolicitudAdmin) === 'GUARDIA' ? servicios : undefined}
+        servicios={modalSolicitudAdmin && getUnidadSolicitud(modalSolicitudAdmin) === 'GUARDIA' && !isUS ? servicios : undefined}
         personas={todasLasPersonas && todasLasPersonas.length > 0 ? todasLasPersonas : personas}
         onResolved={async () => {
           setModalSolicitudAdmin(null);

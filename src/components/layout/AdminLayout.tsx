@@ -350,7 +350,7 @@ export const AdminLayout: React.FC = () => {
     }
   };
 
-  const stats: StatsPersonal = calcularStats(personas, cuentas);
+  const stats: StatsPersonal = calcularStats(personasFiltradas, cuentasFiltradas);
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -475,6 +475,7 @@ export const AdminLayout: React.FC = () => {
                     personas={personasFiltradas}
                     todasLasPersonas={personas}
                     cuentas={cuentasFiltradas}
+                    tipoServicio={grupoActiva}
                     stats={stats}
                     recentLogs={auditLogs}
                     solicitudesCambioProp={solicitudesCambio}
