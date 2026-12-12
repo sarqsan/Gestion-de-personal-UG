@@ -213,15 +213,23 @@ export const getNotificaciones = async (
             }
           } else {
             const queriesToRun: Promise<any>[] = [];
+            const fetchByNotifFieldDesc = async (field: 'destinatarioPersonaId' | 'destinatarioUid', value: string) => {
+              try {
+                return await getDocs(
+                  query(colRef, where(field, '==', value), orderBy('fechaCreacion', 'desc'), limit(30))
+                );
+              } catch (qErr: any) {
+                if (qErr?.code === 'failed-precondition') {
+                  return await getDocs(query(colRef, where(field, '==', value), limit(200)));
+                }
+                throw qErr;
+              }
+            };
             if (personaId) {
-              queriesToRun.push(
-                getDocs(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(15)))
-              );
+              queriesToRun.push(fetchByNotifFieldDesc('destinatarioPersonaId', personaId));
             }
             if (uid) {
-              queriesToRun.push(
-                getDocs(query(colRef, where('destinatarioUid', '==', uid), limit(15)))
-              );
+              queriesToRun.push(fetchByNotifFieldDesc('destinatarioUid', uid));
             }
             if (queriesToRun.length > 0) {
               const results = await Promise.allSettled(queriesToRun);
@@ -428,8 +436,10 @@ export const subscribeNotificaciones = (
   try {
     const colRef = collection(db, NOTIFICACIONES_COLLECTION);
     const unsubs: Array<() => void> = [];
+    let isDisposed = false;
 
-    const attach = (q: ReturnType<typeof query>) => {
+    const attach = (q: ReturnType<typeof query>, fallbackQuery?: ReturnType<typeof query>) => {
+      let fallbackAttached = false;
       const unsub = onSnapshot(
         q,
         (snapshot) => {
@@ -442,6 +452,11 @@ export const subscribeNotificaciones = (
           processAndEmit(firestoreNotifs);
         },
         (err) => {
+          if (!isDisposed && fallbackQuery && !fallbackAttached && err?.code === 'failed-precondition') {
+            fallbackAttached = true;
+            attach(fallbackQuery);
+            return;
+          }
           console.warn('Listener de notificaciones en tiempo real diferido:', err.message || err);
         }
       );
@@ -462,14 +477,21 @@ export const subscribeNotificaciones = (
       attach(query(colRef, orderBy('fechaCreacion', 'desc'), limit(50)));
     } else {
       if (personaId) {
-        attach(query(colRef, where('destinatarioPersonaId', '==', personaId), limit(15)));
+        attach(
+          query(colRef, where('destinatarioPersonaId', '==', personaId), orderBy('fechaCreacion', 'desc'), limit(30)),
+          query(colRef, where('destinatarioPersonaId', '==', personaId), limit(200))
+        );
       }
       if (uid) {
-        attach(query(colRef, where('destinatarioUid', '==', uid), limit(15)));
+        attach(
+          query(colRef, where('destinatarioUid', '==', uid), orderBy('fechaCreacion', 'desc'), limit(30)),
+          query(colRef, where('destinatarioUid', '==', uid), limit(200))
+        );
       }
     }
 
     return () => {
+      isDisposed = true;
       unsubs.forEach((fn) => fn());
       if (typeof window !== 'undefined') {
         window.removeEventListener('notificaciones_updated', handleLocalNotifEvent);
