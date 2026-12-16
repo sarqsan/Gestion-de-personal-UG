@@ -191,7 +191,7 @@ export const getNotificaciones = async (
           let fetchSucceeded = false;
 
           if (isAdmin) {
-            const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(50));
+            const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(150));
             const snapshot = await getDocs(q);
             fetchSucceeded = true;
 
@@ -474,7 +474,7 @@ export const subscribeNotificaciones = (
     }
 
     if (isAdmin) {
-      attach(query(colRef, orderBy('fechaCreacion', 'desc'), limit(50)));
+      attach(query(colRef, orderBy('fechaCreacion', 'desc'), limit(150)));
     } else {
       if (personaId) {
         attach(

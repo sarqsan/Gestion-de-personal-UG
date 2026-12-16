@@ -184,6 +184,14 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
   const [cuadranteToDelete, setCuadranteToDelete] = useState<CuadranteMaestro | null>(null);
   const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshCooldown, setRefreshCooldown] = useState(0);
+
+  useEffect(() => {
+    if (refreshCooldown <= 0) return;
+    const timer = setTimeout(() => setRefreshCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [refreshCooldown]);
 
   // Modal de confirmación de equidad navideña (si hay 2 o más permisos en fechas festivas)
   const [showNavidadModal, setShowNavidadModal] = useState(false);
@@ -201,14 +209,23 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
     rol: 'ADMIN',
   };
 
+  // TTL corto (2 min) para admin: evita lecturas repetidas al cambiar pestañas pero mantiene datos frescos entre dispositivos
+  const ADMIN_CUADRANTE_MAX_AGE_MS = 2 * 60 * 1000;
+
   // Cargar lista de cuadrantes filtrados por grupo activa
-  const cargarCuadrantes = async () => {
+  const cargarCuadrantes = async (forceRefresh: boolean = false) => {
     setLoading(true);
     try {
-      const data = await getCuadrantes({ tipoServicio });
+      const data = await getCuadrantes({
+        tipoServicio,
+        forceRefresh,
+        maxAgeMs: isAdmin ? ADMIN_CUADRANTE_MAX_AGE_MS : undefined,
+      });
       setCuadrantes(data);
+      return data;
     } catch (err) {
       console.error('Error cargando cuadrantes:', err);
+      return [];
     } finally {
       setLoading(false);
     }
@@ -689,10 +706,14 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
   };
 
   // Ver cuadrante existente
-  const handleVerCuadrante = async (cuadrante: CuadranteMaestro) => {
+  const handleVerCuadrante = async (cuadrante: CuadranteMaestro, forceRefresh: boolean = false) => {
     setLoading(true);
     try {
-      const srvs = await getServiciosByCuadranteId(cuadrante.id);
+      const srvs = await getServiciosByCuadranteId(
+        cuadrante.id,
+        forceRefresh,
+        isAdmin ? ADMIN_CUADRANTE_MAX_AGE_MS : undefined
+      );
       setSelectedCuadrante(cuadrante);
       if (cuadrante.tipoServicio === 'US' || (cuadrante as any).configuracionUS) {
         const srvsUSNormalizados: ServicioDiaUS[] = (srvs as any[]).map((s) => {
@@ -718,18 +739,44 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
     }
   };
 
+  // Refresco manual protegido con espera de 25s para evitar lecturas innecesarias
+  const handleRefrescarCuadrantes = async () => {
+    if (refreshing || refreshCooldown > 0) return;
+    setRefreshing(true);
+    try {
+      const listaActualizada = await cargarCuadrantes(true);
+      if (activeView === 'detalle' && selectedCuadrante) {
+        const actualizado = listaActualizada.find((c) => c.id === selectedCuadrante.id);
+        if (actualizado) {
+          await handleVerCuadrante(actualizado, true);
+        } else {
+          // El cuadrante abierto fue eliminado en otro dispositivo
+          setSelectedCuadrante(null);
+          setActiveView('lista');
+        }
+      }
+      setRefreshCooldown(25);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   // Eliminar un cuadrante
   const handleEliminarCuadrante = async () => {
     if (!cuadranteToDelete) return;
     setDeleting(true);
     try {
-      await eliminarCuadrante(cuadranteToDelete.id, adminInfo);
+      const res = await eliminarCuadrante(cuadranteToDelete.id, adminInfo);
+      if (!res.success) {
+        alert(res.message || 'No se pudo eliminar el cuadrante en la base de datos.');
+        return;
+      }
       setCuadranteToDelete(null);
       if (selectedCuadrante?.id === cuadranteToDelete.id) {
         setSelectedCuadrante(null);
         setActiveView('lista');
       }
-      await cargarCuadrantes();
+      await cargarCuadrantes(true);
     } catch (err: any) {
       alert('Error eliminando cuadrante: ' + (err.message || err));
     } finally {
@@ -1483,7 +1530,18 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
                 </p>
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleRefrescarCuadrantes}
+                  disabled={refreshing || refreshCooldown > 0}
+                  className="flex items-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition cursor-pointer disabled:cursor-not-allowed"
+                  title="Recargar cuadrante directamente desde la base de datos"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                  <span>{refreshCooldown > 0 ? `Actualizar (${refreshCooldown}s)` : 'Actualizar'}</span>
+                </button>
+
                 <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2 dark:border-slate-800 dark:bg-slate-950 text-center">
                   <div className="text-[10px] uppercase font-bold text-slate-400">Score Equilibrio</div>
                   <div className="text-base font-black text-slate-900 dark:text-slate-100">
@@ -1706,7 +1764,18 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
             </div>
 
             {isAdmin && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRefrescarCuadrantes}
+                  disabled={refreshing || refreshCooldown > 0}
+                  className="flex items-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition cursor-pointer disabled:cursor-not-allowed"
+                  title="Recargar cuadrantes directamente desde la base de datos"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                  <span>{refreshCooldown > 0 ? `Actualizar (${refreshCooldown}s)` : 'Actualizar'}</span>
+                </button>
+
                 {isUS && (
                   <button
                     type="button"

@@ -745,10 +745,17 @@ export const generarSimulacionCuadranteUS = (params: {
         if (fallback2.length > 0) {
           imagElegida = fallback2[0].id;
         } else {
-          // Último recurso: cualquier usuario excepto quien fue imaginaria ayer
-          const fallbackSinRepetir = plantillaUS.filter(
-            (p) => !imaginariaAyer || p.id !== imaginariaAyer
+          // Último recurso: evitar primero a quien está en ausencia y, si no hay nadie, a quien fue imaginaria ayer
+          const sinAusencia = plantillaUS.filter(
+            (p) => !idsEnAusencia.has(p.id) && (!imaginariaAyer || p.id !== imaginariaAyer)
           );
+          const sinAusenciaCualquiera = plantillaUS.filter((p) => !idsEnAusencia.has(p.id));
+          const fallbackSinRepetir =
+            sinAusencia.length > 0
+              ? sinAusencia
+              : sinAusenciaCualquiera.length > 0
+                ? sinAusenciaCualquiera
+                : plantillaUS.filter((p) => !imaginariaAyer || p.id !== imaginariaAyer);
           fallbackSinRepetir.sort((a, b) => {
             const tA = tracks[a.id];
             const tB = tracks[b.id];

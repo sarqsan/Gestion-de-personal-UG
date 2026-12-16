@@ -11,7 +11,7 @@ import {
   where,
   limit,
 } from 'firebase/firestore';
-import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
+import { db, FIREBASE_RUNTIME_ENV, WRITE_BLOCKED_ERROR_MESSAGE } from '../firebase/config';
 import {
   CuadranteMaestro,
   ServicioDia,
@@ -196,16 +196,40 @@ export const asegurarCuadranteInicial = async (tipoServicio: TipoServicio = 'GUA
   return null;
 };
 
+const isNodeTestEnv = (): boolean =>
+  typeof process !== 'undefined' &&
+  Boolean(process.versions?.node) &&
+  !('document' in globalThis);
+
+const formatFirestoreWriteError = (err: any, accion: string): string => {
+  const msg = String(err?.message || err || '');
+  if (msg.includes(WRITE_BLOCKED_ERROR_MESSAGE)) {
+    return `Entorno de vista previa de solo lectura: no se puede ${accion} en la base de datos desde esta dirección. Hazlo desde la web publicada (.vercel.app).`;
+  }
+  if (err?.code === 'permission-denied') {
+    return `No tienes permisos suficientes en la base de datos para ${accion}. Vuelve a iniciar sesión como administrador.`;
+  }
+  if (err?.code === 'resource-exhausted') {
+    return `Se ha alcanzado temporalmente el cupo diario de la base de datos al ${accion}. Inténtalo más tarde.`;
+  }
+  return `No se pudo ${accion} en la base de datos (${msg || 'error de conexión'}). Revisa tu conexión e inténtalo de nuevo.`;
+};
+
 /**
  * Obtiene la lista de todos los cuadrantes (opcionalmente filtrados por grupo)
  */
 export const getCuadrantes = async (options?: {
   tipoServicio?: TipoServicio;
   forceRefresh?: boolean;
+  /** TTL opcional en ms (p. ej. más corto para administrador) sin desactivar la caché entre clics */
+  maxAgeMs?: number;
+  /** Tope máximo opcional de documentos (por defecto 60 por unidad / 100 global) */
+  maxLimit?: number;
 }): Promise<CuadranteMaestro[]> => {
   loadLocalCache();
   const reqTipo = options?.tipoServicio || 'GUARDIA';
   const scopeKey = options?.tipoServicio || 'ALL';
+  const effectiveTtlMs = options?.maxAgeMs ?? CUADRANTES_CACHE_TTL_MS;
 
   const filterList = (list: CuadranteMaestro[]) =>
     list
@@ -224,7 +248,7 @@ export const getCuadrantes = async (options?: {
     !options?.forceRefresh &&
     cachedForScope.length > 0 &&
     lastScopeTs > 0 &&
-    Date.now() - lastScopeTs < CUADRANTES_CACHE_TTL_MS
+    Date.now() - lastScopeTs < effectiveTtlMs
   ) {
     return cachedForScope;
   }
@@ -241,9 +265,10 @@ export const getCuadrantes = async (options?: {
       const todosCuadrantes: CuadranteMaestro[] = [];
 
       if (options?.tipoServicio) {
+        const unitLimit = options.maxLimit ?? 60;
         // Consulta única por tipoServicio (solo recurre a grupoId si está vacío por retrocompatibilidad)
         const snapTipo = await getDocs(
-          query(colRef, where('tipoServicio', '==', options.tipoServicio), limit(30))
+          query(colRef, where('tipoServicio', '==', options.tipoServicio), limit(unitLimit))
         );
 
         const byId = new Map<string, CuadranteMaestro>();
@@ -255,7 +280,7 @@ export const getCuadrantes = async (options?: {
 
         if (byId.size === 0) {
           const snapGrupoId = await getDocs(
-            query(colRef, where('grupoId', '==', options.tipoServicio), limit(30))
+            query(colRef, where('grupoId', '==', options.tipoServicio), limit(unitLimit))
           );
           snapGrupoId.forEach((docSnap) => {
             const item = docSnap.data() as CuadranteMaestro;
@@ -266,7 +291,8 @@ export const getCuadrantes = async (options?: {
 
         todosCuadrantes.push(...byId.values());
       } else {
-        const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(30));
+        const globalLimit = options?.maxLimit ?? 100;
+        const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(globalLimit));
         const snapshot = await getDocs(q);
         snapshot.forEach((docSnap) => {
           const item = docSnap.data() as CuadranteMaestro;
@@ -274,26 +300,35 @@ export const getCuadrantes = async (options?: {
         });
       }
 
-      if (todosCuadrantes.length > 0) {
-        const mergedMap = new Map<string, CuadranteMaestro>();
-        memoryCuadrantesCache.forEach((c) => {
-          if (c && c.id) mergedMap.set(c.id, normalizeCuadrante(c));
-        });
-        todosCuadrantes.forEach((c) => {
-          if (c && c.id) mergedMap.set(c.id, normalizeCuadrante(c));
-        });
-        memoryCuadrantesCache = Array.from(mergedMap.values()).sort(
-          (a, b) => new Date(b.fechaCreacion || 0).getTime() - new Date(a.fechaCreacion || 0).getTime()
-        );
-        const now = Date.now();
-        lastCuadrantesFetchTsByScope.set(scopeKey, now);
-        writeScopedTimestampMap(CUADRANTES_TS_CACHE_KEY, {
-          ...readScopedTimestampMap(CUADRANTES_TS_CACHE_KEY),
-          [scopeKey]: now,
-        });
-        saveLocalCache();
-        return memoryCuadrantesCache;
+      // Sustituir el ámbito consultado con la realidad de Firestore para purgar cuadrantes eliminados
+      const previousIds = new Set(memoryCuadrantesCache.map((c) => c?.id).filter(Boolean));
+      const fetchedIds = new Set(todosCuadrantes.map((c) => c?.id).filter(Boolean));
+
+      let nextList: CuadranteMaestro[];
+      if (options?.tipoServicio) {
+        const otherUnitCached = memoryCuadrantesCache
+          .filter((c) => c && c.id && (c.tipoServicio || 'GUARDIA') !== options.tipoServicio)
+          .map((c) => normalizeCuadrante(c));
+        nextList = [...otherUnitCached, ...todosCuadrantes.map((c) => normalizeCuadrante(c))];
+      } else {
+        nextList = todosCuadrantes.map((c) => normalizeCuadrante(c));
       }
+
+      const nextMap = new Map<string, CuadranteMaestro>();
+      nextList.forEach((c) => {
+        if (c && c.id) nextMap.set(c.id, c);
+      });
+      memoryCuadrantesCache = Array.from(nextMap.values()).sort(
+        (a, b) => new Date(b.fechaCreacion || 0).getTime() - new Date(a.fechaCreacion || 0).getTime()
+      );
+
+      // Limpiar servicios cacheados de cuadrantes que ya no existen en la base de datos
+      previousIds.forEach((prevId) => {
+        if (!nextMap.has(prevId) && !fetchedIds.has(prevId)) {
+          memoryServiciosCache.delete(prevId);
+          lastServiciosFetchTs.delete(prevId);
+        }
+      });
 
       const now = Date.now();
       lastCuadrantesFetchTsByScope.set(scopeKey, now);
@@ -301,6 +336,7 @@ export const getCuadrantes = async (options?: {
         ...readScopedTimestampMap(CUADRANTES_TS_CACHE_KEY),
         [scopeKey]: now,
       });
+      saveLocalCache();
       return memoryCuadrantesCache;
     } catch (err: any) {
       if (err?.code === 'resource-exhausted') {
@@ -366,7 +402,8 @@ export const getCuadranteById = async (
  */
 export const getServiciosByCuadranteId = async (
   cuadranteId: string,
-  forceRefresh: boolean = false
+  forceRefresh: boolean = false,
+  maxAgeMs?: number
 ): Promise<ServicioDia[]> => {
   if (memoryServiciosCache.size === 0) {
     loadLocalCache();
@@ -377,8 +414,9 @@ export const getServiciosByCuadranteId = async (
     lastServiciosFetchTs.get(cuadranteId) || 0,
     persistedServiciosTs[cuadranteId] || 0
   );
+  const effectiveTtlMs = maxAgeMs ?? CUADRANTES_CACHE_TTL_MS;
 
-  if (!forceRefresh && cachedLocal.length > 0 && lastTs > 0 && Date.now() - lastTs < CUADRANTES_CACHE_TTL_MS) {
+  if (!forceRefresh && cachedLocal.length > 0 && lastTs > 0 && Date.now() - lastTs < effectiveTtlMs) {
     return cachedLocal;
   }
 
@@ -707,23 +745,13 @@ export const confirmarCuadrante = async (
   const cuadranteId = cuadranteConfirmado.id;
   const servicios = simulacion.serviciosUS || simulacion.servicios || simulacion.serviciosStandard || [];
 
-  // Actualizar caché en memoria preservando cuadrantes de ambas unidades
-  const idx = memoryCuadrantesCache.findIndex((c) => c.id === cuadranteId);
-  if (idx >= 0) {
-    memoryCuadrantesCache[idx] = normalizeCuadrante(cuadranteConfirmado);
-  } else {
-    memoryCuadrantesCache.unshift(normalizeCuadrante(cuadranteConfirmado));
-  }
-  memoryServiciosCache.set(cuadranteId, [...servicios]);
-
-  // Persistir en Firestore
+  // 1. Persistir primero en Firestore (sin falsos positivos en local si falla)
   try {
-    // 1. Guardar documento maestro
     const batch = writeBatch(db);
     const docRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
     batch.set(docRef, sanitizeForFirestore(cuadranteConfirmado));
 
-    // 2. Guardar cada servicio en la subcolección /servicios (en chunks de 400 docs para límites de batch)
+    // Guardar cada servicio en la subcolección /servicios (en chunks de 400 docs para límites de batch)
     const chunkSize = 400;
     for (let i = 0; i < servicios.length; i += chunkSize) {
       const chunkBatch = i === 0 ? batch : writeBatch(db);
@@ -743,8 +771,31 @@ export const confirmarCuadrante = async (
       await chunkBatch.commit();
     }
   } catch (err: any) {
-    console.warn('Escritura Firestore diferida (guardado en memoria):', err.message || err);
+    const isWriteBlocked = String(err?.message || '').includes(WRITE_BLOCKED_ERROR_MESSAGE);
+    if (!(isNodeTestEnv() && isWriteBlocked)) {
+      console.error('Error guardando cuadrante en Firestore:', err);
+      return {
+        success: false,
+        cuadranteId: '',
+        message: formatFirestoreWriteError(err, 'guardar el cuadrante'),
+      };
+    }
   }
+
+  // 2. Actualizar caché en memoria y local preservando cuadrantes de ambas unidades
+  const idx = memoryCuadrantesCache.findIndex((c) => c.id === cuadranteId);
+  if (idx >= 0) {
+    memoryCuadrantesCache[idx] = normalizeCuadrante(cuadranteConfirmado);
+  } else {
+    memoryCuadrantesCache.unshift(normalizeCuadrante(cuadranteConfirmado));
+  }
+  memoryServiciosCache.set(cuadranteId, [...servicios]);
+  const nowConfirmTs = Date.now();
+  lastServiciosFetchTs.set(cuadranteId, nowConfirmTs);
+  writeScopedTimestampMap(SERVICIOS_TS_CACHE_KEY, {
+    ...readScopedTimestampMap(SERVICIOS_TS_CACHE_KEY),
+    [cuadranteId]: nowConfirmTs,
+  });
 
   saveLocalCache();
 
@@ -782,13 +833,7 @@ export const eliminarCuadrante = async (
   const target = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
   const nombre = target?.nombre || cuadranteId;
 
-  // 1. Quitar de caché en memoria y mapa de servicios
-  memoryCuadrantesCache = memoryCuadrantesCache.filter((c) => c.id !== cuadranteId);
-  memoryServiciosCache.delete(cuadranteId);
-  localStorage.setItem('cuadrantes_manually_cleared', 'true');
-  saveLocalCache();
-
-  // 2. Eliminar documento y servicios en Firestore
+  // 1. Eliminar documento y servicios primero en Firestore (sin falsos positivos locales)
   try {
     const docRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
     const batch = writeBatch(db);
@@ -801,8 +846,22 @@ export const eliminarCuadrante = async (
 
     await batch.commit();
   } catch (err: any) {
-    console.warn('Eliminación Firestore diferida (usando memoria):', err.message || err);
+    const isWriteBlocked = String(err?.message || '').includes(WRITE_BLOCKED_ERROR_MESSAGE);
+    if (!(isNodeTestEnv() && isWriteBlocked)) {
+      console.error('Error eliminando cuadrante en Firestore:', err);
+      return {
+        success: false,
+        message: formatFirestoreWriteError(err, 'eliminar el cuadrante'),
+      };
+    }
   }
+
+  // 2. Quitar de caché en memoria y mapa de servicios
+  memoryCuadrantesCache = memoryCuadrantesCache.filter((c) => c.id !== cuadranteId);
+  memoryServiciosCache.delete(cuadranteId);
+  lastServiciosFetchTs.delete(cuadranteId);
+  localStorage.setItem('cuadrantes_manually_cleared', 'true');
+  saveLocalCache();
 
   // 3. Registrar en auditoría
   await registrarAuditLog({

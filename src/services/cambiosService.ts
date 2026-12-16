@@ -2733,7 +2733,7 @@ export const getSolicitudesCambio = async (
           queriesToRun.push(fetchByPersonaFieldDesc('destinatarioPersonaId', personaId));
         } else if (tipoServicio) {
           queriesToRun.push(
-            getDocs(query(colRef, where('tipoServicio', '==', tipoServicio), limit(80)))
+            getDocs(query(colRef, where('tipoServicio', '==', tipoServicio), limit(200)))
           );
         }
 
@@ -2756,7 +2756,7 @@ export const getSolicitudesCambio = async (
         fetchSucceeded = anySuccess;
         firestoreItems.push(...byId.values());
       } else {
-        const q = query(colRef, orderBy('fechaSolicitud', 'desc'), limit(80));
+        const q = query(colRef, orderBy('fechaSolicitud', 'desc'), limit(200));
         const snapshot = await getDocs(q);
         fetchSucceeded = true;
         snapshot.forEach((docSnap) => {
@@ -2922,9 +2922,9 @@ export const subscribeSolicitudesCambio = (
         query(colRef, where('destinatarioPersonaId', '==', personaId), limit(250))
       );
     } else if (tipoServicio) {
-      attach(query(colRef, where('tipoServicio', '==', tipoServicio), limit(80)));
+      attach(query(colRef, where('tipoServicio', '==', tipoServicio), limit(200)));
     } else {
-      attach(query(colRef, orderBy('fechaSolicitud', 'desc'), limit(80)));
+      attach(query(colRef, orderBy('fechaSolicitud', 'desc'), limit(200)));
     }
 
     return () => {

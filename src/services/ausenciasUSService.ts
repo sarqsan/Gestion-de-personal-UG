@@ -25,7 +25,7 @@ import {
   writeBatch,
   limit,
 } from 'firebase/firestore';
-import { db } from '../firebase/config';
+import { db, WRITE_BLOCKED_ERROR_MESSAGE } from '../firebase/config';
 import {
   readScopedTimestampMap,
   writeScopedTimestampMap,
@@ -632,6 +632,25 @@ export const reconstruirAusenciasUSDesdeCuadrantes = async (options?: {
   return resultadoFinal;
 };
 
+const isNodeTestEnv = (): boolean =>
+  typeof process !== 'undefined' &&
+  Boolean(process.versions?.node) &&
+  !('document' in globalThis);
+
+const formatAusenciaWriteError = (err: any, accion: string): string => {
+  const msg = String(err?.message || err || '');
+  if (msg.includes(WRITE_BLOCKED_ERROR_MESSAGE)) {
+    return `Entorno de vista previa de solo lectura: no se puede ${accion} en la base de datos desde esta dirección. Hazlo desde la web publicada (.vercel.app).`;
+  }
+  if (err?.code === 'permission-denied') {
+    return `No tienes permisos suficientes en la base de datos para ${accion}. Vuelve a iniciar sesión.`;
+  }
+  if (err?.code === 'resource-exhausted') {
+    return `Se ha alcanzado temporalmente el cupo diario de la base de datos al ${accion}. Inténtalo más tarde.`;
+  }
+  return `No se pudo ${accion} en la base de datos (${msg || 'error de conexión'}). Revisa tu conexión e inténtalo de nuevo.`;
+};
+
 /**
  * Obtiene todas las solicitudes de ausencia de la U.S.
  * Protegido contra purgas automáticas y con autorrecuperación desde cuadrantes y registros históricos.
@@ -669,12 +688,14 @@ export const getSolicitudesAusenciaUS = async (
 
   const fetchScope = (async (): Promise<SolicitudAusenciaUS[]> => {
     let firestoreItems: SolicitudAusenciaUS[] = [];
+    let fetchSucceeded = false;
     try {
       const colRef = collection(db, AUSENCIAS_US_COLLECTION);
       const q = personaId
         ? query(colRef, where('personaId', '==', personaId), limit(40))
-        : query(colRef, orderBy('fechaSolicitud', 'desc'), limit(80));
+        : query(colRef, orderBy('fechaSolicitud', 'desc'), limit(300));
       const snap = await getDocs(q);
+      fetchSucceeded = true;
       snap.forEach((d) => {
         const it = d.data() as SolicitudAusenciaUS;
         if (
@@ -705,9 +726,15 @@ export const getSolicitudesAusenciaUS = async (
     }
 
     const mergedMap = new Map<string, SolicitudAusenciaUS>();
-    baseRecuperadas.forEach((s) => mergedMap.set(s.id, s));
-    cached.forEach((s) => mergedMap.set(s.id, s));
-    firestoreItems.forEach((s) => mergedMap.set(s.id, s));
+    if (!personaId && fetchSucceeded && firestoreItems.length > 0) {
+      // Para administrador con lectura completa exitosa, Firestore manda (no arrastrar borradas)
+      baseRecuperadas.forEach((s) => mergedMap.set(s.id, s));
+      firestoreItems.forEach((s) => mergedMap.set(s.id, s));
+    } else {
+      baseRecuperadas.forEach((s) => mergedMap.set(s.id, s));
+      cached.forEach((s) => mergedMap.set(s.id, s));
+      firestoreItems.forEach((s) => mergedMap.set(s.id, s));
+    }
 
     memoryAusenciasUS = Array.from(mergedMap.values()).sort((a, b) =>
       b.fechaInicio.localeCompare(a.fechaInicio)
@@ -913,16 +940,24 @@ export const solicitarAusenciaUS = async (params: {
     documentoJustificativoEntregado: forzarPorAdmin ? true : false,
   };
 
-  memoryAusenciasUS.unshift(nuevaSolicitud);
-  saveAusenciasCache();
-  notifyAusenciasUSListeners();
-
+  // Persistir primero en Firestore (sin falsos positivos en local si falla)
   try {
     const docRef = doc(db, AUSENCIAS_US_COLLECTION, id);
     await setDoc(docRef, sanitizeForFirestore(nuevaSolicitud));
   } catch (e: any) {
-    console.warn('Escritura Firestore ausencias US diferida:', e.message || e);
+    const isWriteBlocked = String(e?.message || '').includes(WRITE_BLOCKED_ERROR_MESSAGE);
+    if (!(isNodeTestEnv() && isWriteBlocked)) {
+      console.error('Error guardando solicitud de ausencia US en Firestore:', e);
+      return {
+        success: false,
+        message: formatAusenciaWriteError(e, 'guardar el permiso o ausencia'),
+      };
+    }
   }
+
+  memoryAusenciasUS.unshift(nuevaSolicitud);
+  saveAusenciasCache();
+  notifyAusenciasUSListeners();
 
   const detalleExcluidosTxt = desglose.totalDiasNoConsumibles > 0
     ? ` (${desglose.totalDiasConsumibles} días consumibles, ${desglose.totalDiasNoConsumibles} no computables excluidos)`
@@ -1008,29 +1043,45 @@ export const resolverSolicitudAusenciaUS = async (params: {
   // El Administrador tiene la potestad de autorizar solicitudes sin el límite general de cupo
   const now = new Date().toISOString();
   const nombreAdminLimpio = adminInfo.nombre.trim();
-  sol.estado = aprobada ? 'APROBADA' : 'RECHAZADA';
-  sol.fechaResolucion = now;
-  sol.adminResolucionNombre = nombreAdminLimpio;
-  sol.motivoRechazo = aprobada ? undefined : (motivoRechazo || 'Denegado por necesidades del servicio');
+  const nuevoEstado = aprobada ? 'APROBADA' : 'RECHAZADA';
+  const nuevoMotivoRechazo = aprobada ? undefined : (motivoRechazo || 'Denegado por necesidades del servicio');
 
-  memoryAusenciasUS[solIndex] = sol;
-  saveAusenciasCache();
-  notifyAusenciasUSListeners();
-
+  // Persistir primero en Firestore (sin falsos positivos locales)
   try {
     const docRef = doc(db, AUSENCIAS_US_COLLECTION, solicitudId);
     await updateDoc(
       docRef,
       sanitizeForFirestore({
-        estado: sol.estado,
-        fechaResolucion: sol.fechaResolucion,
-        adminResolucionNombre: sol.adminResolucionNombre,
-        motivoRechazo: sol.motivoRechazo || null,
+        estado: nuevoEstado,
+        fechaResolucion: now,
+        adminResolucionNombre: nombreAdminLimpio,
+        motivoRechazo: nuevoMotivoRechazo || null,
       })
     );
   } catch (e: any) {
-    console.warn('Update Firestore ausencia diferida:', e.message || e);
+    const isWriteBlocked = String(e?.message || '').includes(WRITE_BLOCKED_ERROR_MESSAGE);
+    if (!(isNodeTestEnv() && isWriteBlocked)) {
+      console.error('Error actualizando resolución de ausencia US en Firestore:', e);
+      return {
+        success: false,
+        message: formatAusenciaWriteError(e, 'actualizar el estado del permiso'),
+      };
+    }
   }
+
+  sol.estado = nuevoEstado;
+  sol.fechaResolucion = now;
+  sol.adminResolucionNombre = nombreAdminLimpio;
+  sol.motivoRechazo = nuevoMotivoRechazo;
+
+  const memIdx = memoryAusenciasUS.findIndex((s) => s.id === solicitudId);
+  if (memIdx !== -1) {
+    memoryAusenciasUS[memIdx] = sol;
+  } else {
+    memoryAusenciasUS.unshift(sol);
+  }
+  saveAusenciasCache();
+  notifyAusenciasUSListeners();
 
   const desglose = desglosarPeriodoPermisoUS(sol.fechasAfectadas, sol.tipoAusencia);
   const diasConsumiblesFinales =
@@ -1158,7 +1209,22 @@ export const modificarSolicitudAusenciaUS = async (params: {
     motivo: motivo !== undefined ? motivo : solOriginal.motivo,
   };
 
-  // 3. Actualizar memoria y caché
+  // 3. Persistir primero en Firestore (sin falsos positivos locales)
+  try {
+    const docRef = doc(db, AUSENCIAS_US_COLLECTION, solicitudId);
+    await setDoc(docRef, sanitizeForFirestore(solActualizada), { merge: true });
+  } catch (e: any) {
+    const isWriteBlocked = String(e?.message || '').includes(WRITE_BLOCKED_ERROR_MESSAGE);
+    if (!(isNodeTestEnv() && isWriteBlocked)) {
+      console.error('Error modificando ausencia US en Firestore:', e);
+      return {
+        success: false,
+        message: formatAusenciaWriteError(e, 'modificar el permiso'),
+      };
+    }
+  }
+
+  // 4. Actualizar memoria y caché
   const idx = memoryAusenciasUS.findIndex((s) => s.id === solicitudId);
   if (idx !== -1) {
     memoryAusenciasUS[idx] = solActualizada;
@@ -1167,14 +1233,6 @@ export const modificarSolicitudAusenciaUS = async (params: {
   }
   saveAusenciasCache();
   notifyAusenciasUSListeners();
-
-  // 4. Persistir en Firestore
-  try {
-    const docRef = doc(db, AUSENCIAS_US_COLLECTION, solicitudId);
-    await setDoc(docRef, sanitizeForFirestore(solActualizada), { merge: true });
-  } catch (e: any) {
-    console.warn('Persistencia Firestore modificacion ausencia diferida:', e.message || e);
-  }
 
   // 5. Sincronizar en cuadrantes si estaba aprobada
   if (solOriginal.estado === 'APROBADA') {
@@ -1238,16 +1296,24 @@ export const eliminarSolicitudAusenciaUS = async (params: {
   const todas = await getSolicitudesAusenciaUS();
   const sol = todas.find((s) => s.id === solicitudId);
 
-  memoryAusenciasUS = memoryAusenciasUS.filter((s) => s.id !== solicitudId);
-  saveAusenciasCache();
-  notifyAusenciasUSListeners();
-
+  // Persistir eliminación primero en Firestore (sin falsos positivos locales)
   try {
     const docRef = doc(db, AUSENCIAS_US_COLLECTION, solicitudId);
     await deleteDoc(docRef);
   } catch (e: any) {
-    console.warn('Delete Firestore ausencia diferido:', e.message || e);
+    const isWriteBlocked = String(e?.message || '').includes(WRITE_BLOCKED_ERROR_MESSAGE);
+    if (!(isNodeTestEnv() && isWriteBlocked)) {
+      console.error('Error eliminando ausencia US en Firestore:', e);
+      return {
+        success: false,
+        message: formatAusenciaWriteError(e, 'eliminar o anular el permiso'),
+      };
+    }
   }
+
+  memoryAusenciasUS = memoryAusenciasUS.filter((s) => s.id !== solicitudId);
+  saveAusenciasCache();
+  notifyAusenciasUSListeners();
 
   // Sincronizar cuadrantes si estaba aprobada
   if (sol && sol.estado === 'APROBADA') {
@@ -1289,7 +1355,7 @@ export const subscribeSolicitudesAusenciaUS = (
     const colRef = collection(db, AUSENCIAS_US_COLLECTION);
     const q = personaId
       ? query(colRef, where('personaId', '==', personaId), limit(40))
-      : query(colRef, orderBy('fechaSolicitud', 'desc'), limit(80));
+      : query(colRef, orderBy('fechaSolicitud', 'desc'), limit(250));
 
     const unsubscribe = onSnapshot(
       q,
@@ -1428,7 +1494,8 @@ export const subscribeAusenciasUS = subscribeSolicitudesAusenciaUS;
  * Obtiene el mapa de ausencias aprobadas por día para el generador de cuadrantes.
  */
 export const getMapaAusenciasAprobadasUS = async (fechaInicio: string, fechaFin: string): Promise<Record<string, AusenciaDiaUS[]>> => {
-  const todas = await getSolicitudesAusenciaUS();
+  // Lectura fresca puntual solo al generar cuadrante para no perder permisos recién cargados o aprobados
+  const todas = await getSolicitudesAusenciaUS(true);
   const aprobadas = todas.filter((s) => s.estado === 'APROBADA');
 
   const mapa: Record<string, AusenciaDiaUS[]> = {};

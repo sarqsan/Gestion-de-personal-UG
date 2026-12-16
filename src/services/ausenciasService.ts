@@ -461,8 +461,8 @@ export const getIncidenciasAusencia = async (
     try {
       const colRef = collection(db, INCIDENCIAS_COLLECTION);
       const q = cuadranteId
-        ? query(colRef, where('cuadranteId', '==', cuadranteId), limit(150))
-        : query(colRef, orderBy('fechaComunicacion', 'desc'), limit(200));
+        ? query(colRef, where('cuadranteId', '==', cuadranteId), limit(250))
+        : query(colRef, orderBy('fechaComunicacion', 'desc'), limit(350));
       const snapshot = await getDocs(q);
       const items: IncidenciaAusencia[] = [];
       snapshot.forEach((docSnap) => {
