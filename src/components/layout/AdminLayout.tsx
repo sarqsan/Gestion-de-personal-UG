@@ -105,7 +105,7 @@ export const AdminLayout: React.FC = () => {
       const [fetchedPersonas, fetchedCuentas, fetchedLogs] = await Promise.all([
         getPersonas(),
         getCuentas(),
-        getAuditLogs({ maxResults: 100 }),
+        getAuditLogs({ maxResults: 50 }),
       ]);
       setPersonas(fetchedPersonas);
       setCuentas(fetchedCuentas);

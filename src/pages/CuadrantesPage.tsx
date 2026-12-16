@@ -209,8 +209,8 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
     rol: 'ADMIN',
   };
 
-  // TTL corto (2 min) para admin: evita lecturas repetidas al cambiar pestañas pero mantiene datos frescos entre dispositivos
-  const ADMIN_CUADRANTE_MAX_AGE_MS = 2 * 60 * 1000;
+  // TTL de 30 min para admin: evita lecturas repetidas al navegar; se puede forzar con el botón Actualizar
+  const ADMIN_CUADRANTE_MAX_AGE_MS = 30 * 60 * 1000;
 
   // Cargar lista de cuadrantes filtrados por grupo activa
   const cargarCuadrantes = async (forceRefresh: boolean = false) => {

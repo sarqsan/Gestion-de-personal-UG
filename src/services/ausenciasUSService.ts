@@ -36,7 +36,7 @@ export { expandirRangoFechas };
 
 const AUSENCIAS_US_STORAGE_KEY = 'solicitudes_ausencias_us_cache_v1';
 const AUSENCIAS_US_COLLECTION = 'ausencias_us';
-const AUSENCIAS_US_TTL_MS = 5 * 60 * 1000;
+const AUSENCIAS_US_TTL_MS = 15 * 60 * 1000;
 const AUSENCIAS_US_TS_KEY = 'ausencias_us_ts';
 
 let memoryAusenciasUS: SolicitudAusenciaUS[] = [];
@@ -692,8 +692,8 @@ export const getSolicitudesAusenciaUS = async (
     try {
       const colRef = collection(db, AUSENCIAS_US_COLLECTION);
       const q = personaId
-        ? query(colRef, where('personaId', '==', personaId), limit(40))
-        : query(colRef, orderBy('fechaSolicitud', 'desc'), limit(300));
+        ? query(colRef, where('personaId', '==', personaId), limit(30))
+        : query(colRef, orderBy('fechaSolicitud', 'desc'), limit(80));
       const snap = await getDocs(q);
       fetchSucceeded = true;
       snap.forEach((d) => {
@@ -1354,8 +1354,8 @@ export const subscribeSolicitudesAusenciaUS = (
   try {
     const colRef = collection(db, AUSENCIAS_US_COLLECTION);
     const q = personaId
-      ? query(colRef, where('personaId', '==', personaId), limit(40))
-      : query(colRef, orderBy('fechaSolicitud', 'desc'), limit(250));
+      ? query(colRef, where('personaId', '==', personaId), limit(30))
+      : query(colRef, orderBy('fechaSolicitud', 'desc'), limit(80));
 
     const unsubscribe = onSnapshot(
       q,

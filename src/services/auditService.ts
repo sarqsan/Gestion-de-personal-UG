@@ -19,7 +19,7 @@ import {
 
 const AUDIT_COLLECTION = 'auditLogs';
 const AUDIT_LOGS_CACHE_KEY = 'audit_logs_admin';
-const AUDIT_LOGS_CACHE_TTL_MS = 2 * 60 * 1000;
+const AUDIT_LOGS_CACHE_TTL_MS = 15 * 60 * 1000;
 
 let memoryAuditLogsCache: AuditLog[] = [];
 let lastAuditLogsFetchTs = 0;

@@ -43,7 +43,7 @@ const DOCS_STORAGE_KEY = 'documentos_cambios_firmados_store_v2';
 const SOLICITUDES_TS_CACHE_KEY = 'solicitudes_ts';
 const DOCS_TS_CACHE_KEY = 'documentos_ts';
 const DOCS_PERSONA_TS_CACHE_KEY = 'documentos_persona_ts';
-const CAMBIOS_CACHE_TTL_MS = 5 * 60 * 1000;
+const CAMBIOS_CACHE_TTL_MS = 15 * 60 * 1000;
 
 // Caché en memoria para entorno de desarrollo / fallback
 let memorySolicitudesCache: SolicitudCambio[] = [];
@@ -2723,7 +2723,7 @@ export const getSolicitudesCambio = async (
             );
           } catch (qErr: any) {
             if (qErr?.code === 'failed-precondition') {
-              return await getDocs(query(colRef, where(field, '==', value), limit(250)));
+              return await getDocs(query(colRef, where(field, '==', value), limit(80)));
             }
             throw qErr;
           }
@@ -2733,7 +2733,7 @@ export const getSolicitudesCambio = async (
           queriesToRun.push(fetchByPersonaFieldDesc('destinatarioPersonaId', personaId));
         } else if (tipoServicio) {
           queriesToRun.push(
-            getDocs(query(colRef, where('tipoServicio', '==', tipoServicio), limit(200)))
+            getDocs(query(colRef, where('tipoServicio', '==', tipoServicio), limit(80)))
           );
         }
 
@@ -2756,7 +2756,7 @@ export const getSolicitudesCambio = async (
         fetchSucceeded = anySuccess;
         firestoreItems.push(...byId.values());
       } else {
-        const q = query(colRef, orderBy('fechaSolicitud', 'desc'), limit(200));
+        const q = query(colRef, orderBy('fechaSolicitud', 'desc'), limit(80));
         const snapshot = await getDocs(q);
         fetchSucceeded = true;
         snapshot.forEach((docSnap) => {
@@ -2915,16 +2915,16 @@ export const subscribeSolicitudesCambio = (
     if (personaId) {
       attach(
         query(colRef, where('solicitantePersonaId', '==', personaId), orderBy('fechaSolicitud', 'desc'), limit(50)),
-        query(colRef, where('solicitantePersonaId', '==', personaId), limit(250))
+        query(colRef, where('solicitantePersonaId', '==', personaId), limit(80))
       );
       attach(
         query(colRef, where('destinatarioPersonaId', '==', personaId), orderBy('fechaSolicitud', 'desc'), limit(50)),
-        query(colRef, where('destinatarioPersonaId', '==', personaId), limit(250))
+        query(colRef, where('destinatarioPersonaId', '==', personaId), limit(80))
       );
     } else if (tipoServicio) {
-      attach(query(colRef, where('tipoServicio', '==', tipoServicio), limit(200)));
+      attach(query(colRef, where('tipoServicio', '==', tipoServicio), limit(80)));
     } else {
-      attach(query(colRef, orderBy('fechaSolicitud', 'desc'), limit(200)));
+      attach(query(colRef, orderBy('fechaSolicitud', 'desc'), limit(80)));
     }
 
     return () => {

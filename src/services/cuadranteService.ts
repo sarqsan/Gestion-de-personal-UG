@@ -265,7 +265,7 @@ export const getCuadrantes = async (options?: {
       const todosCuadrantes: CuadranteMaestro[] = [];
 
       if (options?.tipoServicio) {
-        const unitLimit = options.maxLimit ?? 60;
+        const unitLimit = options.maxLimit ?? 30;
         // Consulta única por tipoServicio (solo recurre a grupoId si está vacío por retrocompatibilidad)
         const snapTipo = await getDocs(
           query(colRef, where('tipoServicio', '==', options.tipoServicio), limit(unitLimit))
@@ -291,7 +291,7 @@ export const getCuadrantes = async (options?: {
 
         todosCuadrantes.push(...byId.values());
       } else {
-        const globalLimit = options?.maxLimit ?? 100;
+        const globalLimit = options?.maxLimit ?? 50;
         const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(globalLimit));
         const snapshot = await getDocs(q);
         snapshot.forEach((docSnap) => {

@@ -25,7 +25,7 @@ import {
 const NOTIFICACIONES_COLLECTION = 'notificaciones';
 const NOTIFICACIONES_STORAGE_KEY = 'notificaciones_cache_v3';
 const NOTIF_TS_CACHE_KEY = 'notifs_ts';
-const NOTIF_CACHE_TTL_MS = 5 * 60 * 1000;
+const NOTIF_CACHE_TTL_MS = 15 * 60 * 1000;
 
 const INITIAL_NOTIFICATIONS: Notificacion[] = [
   {
@@ -191,7 +191,7 @@ export const getNotificaciones = async (
           let fetchSucceeded = false;
 
           if (isAdmin) {
-            const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(150));
+            const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(50));
             const snapshot = await getDocs(q);
             fetchSucceeded = true;
 
@@ -220,7 +220,7 @@ export const getNotificaciones = async (
                 );
               } catch (qErr: any) {
                 if (qErr?.code === 'failed-precondition') {
-                  return await getDocs(query(colRef, where(field, '==', value), limit(200)));
+                  return await getDocs(query(colRef, where(field, '==', value), limit(60)));
                 }
                 throw qErr;
               }
@@ -474,18 +474,18 @@ export const subscribeNotificaciones = (
     }
 
     if (isAdmin) {
-      attach(query(colRef, orderBy('fechaCreacion', 'desc'), limit(150)));
+      attach(query(colRef, orderBy('fechaCreacion', 'desc'), limit(50)));
     } else {
       if (personaId) {
         attach(
           query(colRef, where('destinatarioPersonaId', '==', personaId), orderBy('fechaCreacion', 'desc'), limit(30)),
-          query(colRef, where('destinatarioPersonaId', '==', personaId), limit(200))
+          query(colRef, where('destinatarioPersonaId', '==', personaId), limit(60))
         );
       }
       if (uid) {
         attach(
           query(colRef, where('destinatarioUid', '==', uid), orderBy('fechaCreacion', 'desc'), limit(30)),
-          query(colRef, where('destinatarioUid', '==', uid), limit(200))
+          query(colRef, where('destinatarioUid', '==', uid), limit(60))
         );
       }
     }
