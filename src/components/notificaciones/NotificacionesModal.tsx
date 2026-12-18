@@ -246,7 +246,7 @@ export const NotificacionesModal: React.FC<NotificacionesModalProps> = ({
                   onClick={() => {
                     const rawTab = selectedNotif.linkTab || (selectedNotif.esParaAdmin ? 'cuadrantes' : 'solicitudes');
                     const targetTab =
-                      rawTab === 'chat' || rawTab === 'matriculas'
+                      rawTab === 'chat'
                         ? selectedNotif.esParaAdmin
                           ? 'cuadrantes'
                           : 'solicitudes'

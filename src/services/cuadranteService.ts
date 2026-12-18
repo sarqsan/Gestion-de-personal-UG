@@ -1262,7 +1262,7 @@ export const permutarServicioImaginariaAdmin = async (params: {
   if (personaServicio.empleo !== personaImaginaria.empleo) {
     return {
       success: false,
-      message: `Validación denegada: Ambos usuarios deben pertenecer al mismo empleo (${personaServicio.empleo} vs ${personaImaginaria.empleo}).`,
+      message: `Validación denegada: Ambos usuarios deben pertenecer al mismo rol (${personaServicio.empleo} vs ${personaImaginaria.empleo}).`,
     };
   }
 

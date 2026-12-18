@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test:imaginarias-ocr": "tsx tests/imaginariasYRobustezOcr.test.ts",
+    "test:imaginarias": "tsx tests/imaginariasPermutas.test.ts",
     "test:backups": "tsx tests/backupRestoreModule.test.ts",
     "test:patrullas-imaginarias": "tsx tests/patrullasExcepcionImaginarias.test.ts",
     "test:permutas-us": "tsx tests/permutasUSAdmin.test.ts",
@@ -23,7 +23,7 @@
     "test:privacy-hardening": "tsx tests/privacyAndHardening.test.ts",
     "test:patrullas-export-import": "tsx tests/patrullasExportImport.test.ts",
     "test:transparencia-ug-patrullas": "tsx tests/transparenciaUGYPatrullas.test.ts",
-    "test": "tsx tests/privacyAndHardening.test.ts && tsx tests/patrullasExportImport.test.ts && tsx tests/transparenciaUGYPatrullas.test.ts && tsx tests/imaginariasYRobustezOcr.test.ts && tsx tests/backupAccessVisibility.test.ts && tsx tests/backupRestoreModule.test.ts && tsx tests/patrullasExcepcionImaginarias.test.ts && tsx tests/permutasUSAdmin.test.ts && tsx tests/permutasRol1UG.test.ts && tsx tests/permutasUSMismoDia.test.ts && tsx tests/festivosAlicanteYRestriccionNavidad.test.ts && tsx tests/reglaUS09DescansoNocturno.test.ts && tsx tests/transparenciaCandidatosUS.test.ts && tsx tests/recuperacionAusenciasUS.test.ts"
+    "test": "tsx tests/privacyAndHardening.test.ts && tsx tests/patrullasExportImport.test.ts && tsx tests/transparenciaUGYPatrullas.test.ts && tsx tests/imaginariasPermutas.test.ts && tsx tests/backupAccessVisibility.test.ts && tsx tests/backupRestoreModule.test.ts && tsx tests/patrullasExcepcionImaginarias.test.ts && tsx tests/permutasUSAdmin.test.ts && tsx tests/permutasRol1UG.test.ts && tsx tests/permutasUSMismoDia.test.ts && tsx tests/festivosAlicanteYRestriccionNavidad.test.ts && tsx tests/reglaUS09DescansoNocturno.test.ts && tsx tests/transparenciaCandidatosUS.test.ts && tsx tests/recuperacionAusenciasUS.test.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",

@@ -748,7 +748,7 @@ export const validarViabilidadCambio = (
   if (solicitante.empleo !== destinatario.empleo) {
     return {
       valido: false,
-      motivo: `Incompatibilidad de empleo: Un puesto de ${solicitante.empleo} solo puede ser cubierto por otro ${solicitante.empleo}.`,
+      motivo: `Incompatibilidad de rol: Un puesto de ${solicitante.empleo} solo puede ser cubierto por otro ${solicitante.empleo}.`,
     };
   }
 
@@ -977,7 +977,7 @@ export const validarViabilidadPermuta = (
     if (solicitante.empleo !== destinatario.empleo) {
       return {
         valido: false,
-        motivo: `Incompatibilidad de empleo: Un puesto de ${solicitante.empleo} solo puede ser permutado con otro ${solicitante.empleo}.`,
+        motivo: `Incompatibilidad de rol: Un puesto de ${solicitante.empleo} solo puede ser permutado con otro ${solicitante.empleo}.`,
       };
     }
 

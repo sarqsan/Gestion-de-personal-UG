@@ -252,7 +252,6 @@ async function runHermeticBackupTests() {
   // --------------------------------------------------------------------------
   assert(esColeccionInmutable('auditLogs'), 'auditLogs está declarada como estrictamente inmutable');
   assert(esColeccionInmutable('patrullas_audit'), 'patrullas_audit está declarada como inmutable');
-  assert(!esColeccionInmutable('matriculas_auditoria'), 'matriculas_auditoria fue retirada de las colecciones activas');
   assert(esColeccionInmutable('envios_email_cambios'), 'envios_email_cambios está declarada como inmutable');
   assert(esColeccionInmutable('respaldos_sistema'), 'respaldos_sistema está protegida contra borrado ciego');
   assert(esColeccionInmutable('cuentas'), 'cuentas de acceso están protegidas contra sobrescritura');

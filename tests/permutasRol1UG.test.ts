@@ -197,7 +197,7 @@ async function runTests() {
     adminInfo,
   });
   assert(
-    !resCruzada.success && resCruzada.message.includes('Validación denegada: Ambos usuarios deben pertenecer al mismo empleo'),
+    !resCruzada.success && resCruzada.message.includes('Validación denegada: Ambos usuarios deben pertenecer al mismo rol'),
     'Permuta cruzada entre ROL 1 (Sánchez) y ROL 2 (Navarro) es denegada por incompatibilidad de rol'
   );
 

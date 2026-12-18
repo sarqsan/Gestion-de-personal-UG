@@ -104,7 +104,6 @@ async function runTests() {
   assert(!tiposPermitidos.includes('ENFERMEDAD' as any), 'ENFERMEDAD eliminada de TipoAusencia');
 
   const rootDir = process.cwd();
-  assert(!fs.existsSync(path.join(rootDir, 'src/services/matriculas')), 'Carpeta src/services/matriculas eliminada');
   assert(!fs.existsSync(path.join(rootDir, 'src/services/chatService.ts')), 'Servicio chatService.ts eliminado');
   assert(!fs.existsSync(path.join(rootDir, 'src/services/partesMedicosService.ts')), 'Servicio partesMedicosService.ts eliminado');
 
@@ -117,7 +116,6 @@ async function runTests() {
   );
   assert(rulesContent.includes('match /partes_medicos/{docId=**} {\n      allow read, write: if false;'), 'firestore.rules bloquea partes_medicos');
   assert(rulesContent.includes('match /mensajes_chat/{docId=**} {\n      allow read, write: if false;'), 'firestore.rules bloquea mensajes_chat');
-  assert(rulesContent.includes('match /matriculas_autorizadas/{docId=**} {\n      allow read, write: if false;'), 'firestore.rules bloquea matriculas_autorizadas');
 
   const pkgContent = fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8');
   assert(!pkgContent.includes('"xlsx"'), 'Paquete vulnerable xlsx eliminado de package.json');

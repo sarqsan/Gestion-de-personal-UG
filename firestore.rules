@@ -7,7 +7,7 @@ rules_version = '2';
 //  2. Autenticación real obligatoria vía Firebase Authentication (Google Admin
 //     verificado + Email/Password para personal vía /auth_links).
 //  3. Aislamiento estricto por unidad operativa (U.G. vs U.S.) y mínimo privilegio.
-//  4. Retirada definitiva de chat interno, matrículas OCR y datos médicos.
+//  4. Retirada definitiva de chat interno y datos médicos.
 //  5. Directorio operativo mínimo enmascarado (ABC***) para usuarios ordinarios.
 // ============================================================================
 
@@ -812,25 +812,13 @@ service cloud.firestore {
 
     // ------------------------------------------------------------------------
     // 8. COLECCIONES RETIRADAS DEFINITIVAMENTE (BLOQUEO TOTAL)
-    //    Chat interno, Partes médicos, Matrículas OCR y colecciones heredadas.
+    //    Chat interno, Partes médicos y colecciones heredadas.
     // ------------------------------------------------------------------------
     match /mensajes_chat/{docId=**} {
       allow read, write: if false;
     }
 
     match /partes_medicos/{docId=**} {
-      allow read, write: if false;
-    }
-
-    match /matriculas_autorizadas/{docId=**} {
-      allow read, write: if false;
-    }
-
-    match /matriculas_indice_verificacion/{docId=**} {
-      allow read, write: if false;
-    }
-
-    match /matriculas_auditoria/{docId=**} {
       allow read, write: if false;
     }
 

@@ -270,18 +270,11 @@ app.post('/api/push/send', async (req, res) => {
   }
 });
 
-// Rutas retiradas definitivamente (partes médicos y OCR de matrículas)
+// Rutas retiradas definitivamente (partes médicos)
 app.all(['/api/analizar-parte-medico', '/api/partes-medicos', '/api/partes-medicos/*'], (_req, res) => {
   return res.status(410).json({
     success: false,
     error: 'Funcionalidad de partes médicos retirada definitivamente.',
-  });
-});
-
-app.all(['/api/matriculas', '/api/matriculas/*'], (_req, res) => {
-  return res.status(410).json({
-    success: false,
-    error: 'Funcionalidad de matrículas y OCR retirada definitivamente.',
   });
 });
 

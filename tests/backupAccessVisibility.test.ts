@@ -87,7 +87,7 @@ async function runVisibilitySecurityTests() {
     'config',
   ];
   assert(adminTabKeys.includes('backups'), 'La pestaña "backups" forma parte de las pestañas de navegación (AdminTab)');
-  assert(!adminTabKeys.includes('matriculas') && !adminTabKeys.includes('chat'), 'Las pestañas retiradas (matriculas, chat) quedan excluidas');
+  assert(!adminTabKeys.includes('chat'), 'La pestaña retirada (chat) queda excluida');
 
   // Simular Sidebar Desktop y Mobile Drawer
   const sidebarItems = [

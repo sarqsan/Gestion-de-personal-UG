@@ -27,7 +27,7 @@ function assert(cond: boolean, desc: string) {
 
 async function runTests() {
   console.log('============================================================');
-  console.log('🧪 INICIANDO TEST SUITE: IMAGINARIAS + ROBUSTEZ OCR');
+  console.log('🧪 INICIANDO TEST SUITE: IMAGINARIAS Y PERMUTAS');
   console.log('============================================================\n');
 
   // =========================================================================
